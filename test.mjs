@@ -3695,9 +3695,11 @@ const fakeRenderer = { capabilities: { getMaxAnisotropy: () => 8 } };
   ok(/} else if \(dnOn && dnMat && dnRT\.length\) \{/.test(psrc),
      'À-Trous — последняя ветка, она же по умолчанию для неизвестного значения');
 
-  /* резкость не должна читать и писать один буфер */
-  ok(/const to = src === dnRT\[0\]\.texture \? dnRT\[1\] : dnRT\[0\];/.test(psrc),
-     'Резкость пишет в буфер, из которого не читает: сравнение буфера с текстурой всегда ложно');
+  /* Резкость с волны 6 встроена в финальный проход (RCAS): своего буфера у
+     неё нет, читать и писать один буфер ей просто нечем. Зажата в
+     окрестность — иначе кромки обводятся ореолом. */
+  ok(/return clamp\( c \+ \( c - ring \) \* amount \* contrast, lo, hi \)/.test(psrc),
+     'Резкость встроена в финальный проход и зажата в окрестность (RCAS)');
 
   /* умолчания */
   ok(/prefs\.get\('denoiser', 'cross'\)/.test(msrc), 'По умолчанию кросс-билатеральный');
@@ -3999,17 +4001,22 @@ const fakeRenderer = { capabilities: { getMaxAnisotropy: () => 8 } };
   ok(/for \( int q = 0; q < 4; q \+\+ \)/.test(psrc),
      'Четыре подокна 2×2 — по одному на каждый угол, как в EASU');
   ok(/export function setUpscaleFrom/.test(psrc), 'И включается долей');
-  ok(/if \(upFrom > 0 && upMat && dnRT\.length\)/.test(psrc), 'Проход выполняется по надобности');
-  const iUp = psrc.indexOf('if (upFrom > 0 && upMat');
-  const iSharp = psrc.indexOf('if (sharpOn > 0 && sharpMat');
+  /* растяжение включается по реальному размеру входа, а не по флагу */
+  ok(/fxMat\.uniforms\.uUp\.value = ratio < UP_EPS \? 1 : 0/.test(psrc) && /if \( uUp > 0\.5 \)/.test(psrc),
+     'Растяжение включается по реальному размеру входа');
+  const iUp = psrc.indexOf('vec3 up = easu(');
+  const iSharp = psrc.indexOf('sharpen( up,');
   ok(iUp > 0 && iUp < iSharp,
      'Масштаб идёт перед резкостью: сперва растянуть, потом подчеркнуть оставшееся');
 
   /* Существующая адаптация плотности теперь включает растяжение */
   ok(/const applyDpr = \(\) => \{/.test(msrc),
      'Адаптация плотности не продублирована новым механизмом, а доучена');
-  ok(/setUpscaleFrom\(frac\)/.test(msrc) && /setSharpen\(frac < 0\.999/.test(msrc),
-     'Просадка плотности включает растяжение и резкость, а не размывает картинку молча');
+  /* До волны 6 просадка меняла только плотность канваса, а буферы сцены
+     оставались прежними — нагрузка не падала. Теперь уменьшаются буферы
+     сцены, а финальный проход растягивает их с резкостью. */
+  ok(/setSceneScale\(inner \? frac : 1\)/.test(msrc) && /resizePost\(renderer\)/.test(msrc),
+     'Просадка плотности уменьшает буферы сцены и включает растяжение с резкостью');
   ok(!/DYNRES/.test(msrc), 'Второго механизма адаптации нет');
 }
 
