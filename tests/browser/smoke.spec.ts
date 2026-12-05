@@ -155,9 +155,12 @@ test('ТВ-режим: без интерфейса, управление с пу
   expect(s0.tour, 'авто-тур включён сразу').toBe(true);
   expect(s0.autoCycle, 'авто-цикл освещения включён').toBe(true);
 
+  /* Заставка загрузки с 2.14.0 гаснет плавно (0.6 с, затем visibility:hidden):
+     ждём, пока она уйдёт, иначе проверка ловит её посреди затухания */
+  await expect(page.locator('#loader')).toBeHidden();
   /* Ни одного видимого элемента, кроме самой сцены */
   const visible = await page.evaluate(() => [...document.body.querySelectorAll('*')]
-    .filter(e => !e.closest('#stage') && e.checkVisibility())
+    .filter(e => !e.closest('#stage') && e.checkVisibility({ visibilityProperty: true, opacityProperty: true }))
     .map(e => e.id ? '#' + e.id : e.tagName.toLowerCase() + '.' + e.className));
   expect(visible, `видимые элементы: ${visible.join(', ')}`).toEqual([]);
   for (const sel of ['#hud', '#topbar', '#bSet', '#intro', '#set', '#tp', '#help', '#pad', '#caption', '#tvMenu']) {
