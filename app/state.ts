@@ -4,6 +4,8 @@ import { TAU } from '../core/math/scalar.ts';
 import type { ThreeWorld } from '../backends/three/adapt/sceneGraph.ts';
 import type { AnyRenderer } from '../backends/three/renderer.ts';
 import { isMobile } from '../js/controls.js';
+import type { GpuTier, ProfileId } from './gpu-tier.ts';
+import type { WorldRenderOptions } from '../backends/three/adapt/render-options.ts';
 
 /* ═══════════════════════════════════════════════════════════════════════════
    ОБЩЕЕ СОСТОЯНИЕ ПРИЛОЖЕНИЯ
@@ -75,6 +77,12 @@ export const app = {
   noiseWant: 3,
 
   /* производительность */
+  /** класс GPU (gpu-tier.ts): 0 слабый мобильный/ТВ, 1 средний, 2 десктоп */
+  tier: 2 as GpuTier,
+  /** строка GPU из пробного контекста ('' — неизвестно) */
+  gpu: '',
+  /** профиль рендера ТВ (CONFIG.TV_PROFILE) или null — обычные пресеты */
+  profile: null as ProfileId | null,
   dprIndex: 0, dprCap: 0,
   /** заданная вручную доля масштабирования; 0 — за неё отвечает адаптация */
   fsrFixed: 0,
@@ -90,5 +98,38 @@ export const app = {
   detailFull: false
 };
 
-export const currentQuality = (): string =>
-  app.quality === 'AUTO' ? (isMobile || app.tv ? 'LOW' : 'HIGH') : app.quality;
+/** Профиль ТВ целиком (CONFIG.TV_PROFILE[app.profile]) или null */
+export const tvProfile = (): TvProfile | null =>
+  app.profile ? CONFIG.TV_PROFILE[app.profile] as TvProfile : null;
+
+/** Пресет мира. AUTO: профиль ТВ → его мир; телефон или слабый GPU → LOW;
+    иначе HIGH. Явный выбор человека главнее профиля. */
+export const currentQuality = (): string => {
+  if (app.quality !== 'AUTO') return app.quality;
+  const p = tvProfile();
+  if (p) return p.world;
+  return isMobile || app.tv || app.tier < 2 ? 'LOW' : 'HIGH';
+};
+
+/** Опции рисования мира из профиля (backends/three/adapt/render-options.ts).
+    Без профиля — undefined: ПК-пресеты рисуются в точности как раньше. */
+export function worldRenderOptions(): WorldRenderOptions | undefined {
+  const p = tvProfile();
+  if (!p) return undefined;
+  return {
+    lights: p.lights, ripple: p.ripple, mirror: p.mirror !== 0, spars: p.spars,
+    crownsOpaque: p.crownsOpaque, grassNear: p.grassNear
+  };
+}
+
+/** Густота зелени с потолком профиля (без профиля — как есть) */
+export const cappedGreen = (k: number): number => {
+  const p = tvProfile();
+  return p ? Math.min(k, p.greenMax) : k;
+};
+
+export interface TvProfile {
+  world: string; msaa: number; lights: number; greenMax: number; mirror: number;
+  ripple: boolean; spars: boolean; crownsOpaque: boolean; grassNear: boolean;
+  scaleStart: number; scaleMax: number;
+}

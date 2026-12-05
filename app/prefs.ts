@@ -27,11 +27,12 @@ export const prefs = {
     насыщенность, густота зелени и пресет качества. Раньше качество и
     зелень читались только в initSettings, уже после первой сборки, и мир
     при запуске строился с заводскими значениями. */
-export function applyStoredWorld(target: { quality: string }) {
+export function applyStoredWorld(target: { quality: string }, greenCap: (k: number) => number = k => k) {
   CONFIG.SEED = prefs.get('seed', CONFIG.SEED_DEFAULT) >>> 0;
   CONFIG.SEASON = prefs.get('season', CONFIG.SEASON);
   CONFIG.SATURATION = prefs.get('sat', CONFIG.SATURATION * 100) / 100;
   const g = CONFIG.GREEN[+prefs.get('green', 2)];
-  if (typeof g === 'number') CONFIG.GREEN_K = g;
+  /* профиль ТВ ограничивает густоту сверху: зелень — 62–78% геометрии */
+  if (typeof g === 'number') CONFIG.GREEN_K = greenCap(g);
   target.quality = prefs.get('quality', 'AUTO');
 }

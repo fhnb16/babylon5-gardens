@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { WebGPURenderer } from 'three/webgpu';
 import { CONFIG } from './cfg.ts';
 import { $, stage } from './dom.ts';
-import { initScene } from './state.ts';
+import { initScene, tvProfile } from './state.ts';
 import { prefs } from './prefs.ts';
 import { rebuild } from './scene.ts';
 import { goTo } from './flight.ts';
@@ -10,12 +10,6 @@ import { createRenderer, parseRendererMode, type B5Renderer, type RendererMode }
 import { createRenderPipeline, type PostOptions, type PostPipeline } from '../backends/three/post/pipeline.ts';
 import { axisSunScreen } from '../backends/three/post/axisRays.ts';
 import { renderFrame } from '../js/photo.js';
-
-/** Есть ли вообще WebGL: без него запускать нечего */
-export function probeWebGL() {
-  const probe = document.createElement('canvas');
-  if (!(probe.getContext('webgl2') || probe.getContext('webgl'))) throw new Error('WebGL недоступен');
-}
 
 /* ═══════════════════════════════════════════════════════════════════════════
    РЕНДЕРЕР: какой из трёх и как им рисовать кадр
@@ -133,19 +127,39 @@ export function startLoop(renderer: unknown, frame: () => void) {
    цикл ждёт мира сам. WebGPURenderer поднимается асинхронно (устройство,
    init()), поэтому и сам рендерер — bootRenderer() ждут до интерфейса.
    ═══════════════════════════════════════════════════════════════════════════ */
+/** Опции создания рендерера.
+
+    MSAA берётся из буфера постобработки: у канваса он задаётся при
+    создании и на лету не выключается, а «выкл» обязан выключать всё.
+
+    Исключение — профиль ТВ на классическом рендерере: там по умолчанию
+    прямой рендер в канвас без цепочки (settings.ts), и сглаживать больше
+    нечем. MSAA канваса на тайловых GPU почти бесплатен — сэмплы живут в
+    памяти тайла и сводятся при записи. Число сэмплов выбирает браузер
+    (profile.msaa — справочное: WebGL задаёт только «да/нет»). */
+const createOptions = (mode: RendererMode) => mode === 'classic' && tvProfile()
+  ? { mode, antialias: true, powerPreference: 'high-performance' as const }
+  : { mode, antialias: false, powerPreference: 'high-performance' as const };
+
 export async function bootRenderer(): Promise<void> {
   const mode = wantedRendererMode();
-  /* MSAA берётся из буфера постобработки: у канваса он задаётся при
-     создании и на лету не выключается, а «выкл» обязан выключать всё */
   try {
-    b5r = await createRenderer({ mode, antialias: false, powerPreference: 'high-performance' });
+    b5r = await createRenderer(createOptions(mode));
   } catch (e) {
     /* WebGPURenderer не поднялся вовсе — работаем на классическом */
     console.warn(`renderer ${mode} failed, falling back to classic:`, e);
-    b5r = await createRenderer({ mode: 'classic', antialias: false, powerPreference: 'high-performance' });
+    b5r = await createRenderer(createOptions('classic'));
     b5r.info.fallback = `${mode}: ${(e as Error).message}`;
   }
   const renderer = b5r.renderer;
+  /* Синхронная проверка компиляции и связывания каждой программы
+     (getProgramParameter после linkProgram) останавливает поток до готовности
+     драйвера: на ТВ-чипе это секунды старта. В сборке ошибки шейдеров уже
+     пойманы разработкой; проверку оставляем только в dev. */
+  if (import.meta.env.PROD) {
+    const dbg = (renderer as unknown as { debug?: { checkShaderErrors: boolean } }).debug;
+    if (dbg) dbg.checkShaderErrors = false;
+  }
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   /* экспозиция ACES; новому пути её передаём в цепочку (setExposure) */
@@ -185,6 +199,8 @@ export async function bootRenderer(): Promise<void> {
   /* камера на первой точке сразу: станция до сборки не вращается, и
      заглушка stationGroup даёт ту же систему координат, что и мир */
   goTo(0, true);
+  /* метка старта: длительности этапов запуска считает ?bench (bench.ts) */
+  performance.mark('b5:renderer');
 }
 
 /** Мир: описание ядра → объекты three; заставка уходит, когда он готов */

@@ -11,6 +11,7 @@
                                the same factory the app uses; webgpu/webgl2
                                render the node materials (materials/node.ts)
    &mirror=M                   override the water-mirror strength
+   &tv=TV0|TV1                 render options of that TV profile (CONFIG.TV_PROFILE)
    &off=normal                 drop the hull normal map (bisecting aid)
    &hide=role,role             hide objects by role prefix (bisecting aid)
 
@@ -31,6 +32,8 @@ import { buildScene, defaultParams } from '../core/scene/build.ts';
 import { lightingAt } from '../core/lighting/phases.ts';
 import type { QualityId } from '../core/scene/types.ts';
 import { createThreeWorld, type ThreeWorld } from '../backends/three/adapt/sceneGraph.ts';
+import type { WorldRenderOptions } from '../backends/three/adapt/render-options.ts';
+import { loadNodeMaterials } from '../backends/three/materials/load.ts';
 import { createRenderer, parseRendererMode, type B5Renderer, type RendererInfo } from '../backends/three/renderer.ts';
 import { createTexturePool } from '../app/workers/texturePool.ts';
 
@@ -130,9 +133,16 @@ async function startCore(): Promise<(view: number, phase: number) => Promise<voi
   const desc = buildScene(defaultParams(QUALITY));
   const pool = createTexturePool();
   const mirror = qs.get('mirror');
+  /* &tv=TV0|TV1: the render options of that TV profile (app/state.ts worldRenderOptions) */
+  const tv = CONFIG.TV_PROFILE?.[qs.get('tv') || ''];
+  const render: WorldRenderOptions | undefined = tv ? {
+    lights: tv.lights, ripple: tv.ripple, mirror: tv.mirror !== 0, spars: tv.spars,
+    crownsOpaque: tv.crownsOpaque, grassNear: tv.grassNear
+  } : undefined;
   const world: ThreeWorld = createThreeWorld(desc, b5.renderer, {
     scene, textures: 'pool', pool, ...(mirror !== null ? { mirror: Number(mirror) } : {}),
-    ...(b5.isNode ? { output: { mode: 'display' as const, exposure: EXPOSURE } } : {})
+    ...(render ? { render } : {}),
+    ...(b5.isNode ? { output: { mode: 'display' as const, exposure: EXPOSURE }, nodeMaterials: await loadNodeMaterials() } : {})
   });
   await world.ready;
   pool.dispose();

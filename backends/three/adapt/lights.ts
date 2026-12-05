@@ -20,12 +20,23 @@ const lin = (hex: number): THREE.Color => {
   return new THREE.Color().setRGB(c[0], c[1], c[2]);
 };
 
-export function createLights(d: RasterLightDesc): ThreeLights {
+/**
+ * `keep` (render option `lights`): only the `keep` middle axis lights are
+ * created, and the brightness of the dropped ones is folded into
+ * perLightScale (× total / keep), so the summed output stays the same while
+ * every lit program loops over fewer point lights. Absent or ≥ the count =
+ * all lights, unchanged. Names keep their index in the full row.
+ */
+export function createLights(d: RasterLightDesc, keep?: number): ThreeLights {
   const D = CORE_CONFIG.DAY;
   const hemi = new THREE.HemisphereLight(lin(D.hemiSky), lin(D.hemiGround), D.hemiInt);
   hemi.name = 'hemi';
-  const k = d.perLightScale;
-  const points = d.pointZ.map((z, i) => {
+  const total = d.pointZ.length;
+  const n = keep === undefined ? total : Math.max(0, Math.min(total, Math.floor(keep)));
+  const first = (total - n) >> 1;
+  const k = n < total && n > 0 ? d.perLightScale * total / n : d.perLightScale;
+  const points = d.pointZ.slice(first, first + n).map((z, j) => {
+    const i = first + j;
     const l = new THREE.PointLight(lin(D.pointCol), D.pointInt * k, d.distance, d.decay);
     l.position.set(0, 0, z);
     l.name = 'axisLight.' + i;

@@ -5,7 +5,7 @@ import { app, renderer, scene, camera, worldGroup, world } from './state.ts';
 import { sunLevelNow } from './palette.ts';
 import { closeSheets } from './ui/sheets.ts';
 import { resize } from './perf.ts';
-import { setDetailFull } from './scene.ts';
+import { setDetailFull, preparePhotoWater } from './scene.ts';
 import { TEX } from '../core/textures/ids.ts';
 import { isMobile } from '../js/controls.js';
 import { startPath, setPaused } from '../js/pathtrace.js';
@@ -267,6 +267,17 @@ export async function togglePath() {
   setBrightScale(CONFIG.PATH.emitBoost * CONFIG.PATH.brightRatio);
   if (!world) { bPath.classList.remove('on'); return; }
   const w = world;
+  /* карты воды при сборке мира не считаются (растру они не нужны) — здесь */
+  await preparePhotoWater();
+  if (request !== pathRequest) return;
+  if (world !== w) {
+    /* мир успели пересобрать — снимать нечего, как при отказе запуска */
+    bPath.classList.remove('on');
+    setDetailFull(false);
+    forcePost(renderer, false);
+    setBrightScale(1);
+    return;
+  }
   /* Корпус — тот, с которым сталкивается камера; труба — роль axis.sun.
      Корпус ядра смотрит внутрь (FrontSide) с запечённой развёрткой θ, и его
      normalScale уже «как отрисовано» (−1, −1): трассировщик строит базис

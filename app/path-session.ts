@@ -5,17 +5,43 @@ import { ride } from './ride.ts';
 import { snapshotForPath } from '../pathtracer/scene-snapshot.ts';
 import { tracerLightingAt } from '../pathtracer/config.ts';
 import { pathSurface } from './boot.ts';
-import { pathOutput } from '../backends/three/post/path-output.ts';
-import { createDevice, type PtDevice } from '../pathtracer/device.ts';
+import type { PtDevice } from '../pathtracer/device.ts';
+import type { OidnModuleLike } from '../pathtracer/oidn.ts';
 import { CONFIG } from './cfg.ts';
 import { isMobile } from '../js/controls.js';
 
+/* Вывод пути в цепочку WebGPU (path-output.ts тянет three/webgpu) и
+   устройство трассировщика грузятся только при запуске пути: обычному
+   классическому запуску они не нужны и в стартовый чанк не попадают. */
 type Tracer = typeof import('../pathtracer/index.ts');
+type PathOutputModule = typeof import('../backends/three/post/path-output.ts');
 let tracer: Tracer | null = null;
 let standalone: PtDevice | null = null;
 let active: Tracer | null = null;
 let overlay: HTMLCanvasElement | null = null;
-let sink: ReturnType<typeof pathOutput> | null = null;
+let sink: ReturnType<PathOutputModule['pathOutput']> | null = null;
+
+/* Веса OIDN: большие (точнее) на ПК, малые на телефонах и в Android-приложении
+   (APK везёт только малые). Нет большого файла (404, не скачан) — малые. */
+const OIDN_SMALL = 'rt_hdr_alb_nrm_small.tza';
+const OIDN_LARGE = 'rt_hdr_alb_nrm.tza';
+const oidnUrl = (file: string) => new URL('oidn/' + file, document.baseURI).href;
+const oidnWeights = () => oidnUrl(isMobile || window.GardensAndroid ? OIDN_SMALL : OIDN_LARGE);
+async function loadOidn(): Promise<OidnModuleLike> {
+  const mod: OidnModuleLike = await import('oidn-webgpu');
+  return {
+    async initUNetFromURL(url, backend, opts) {
+      try {
+        return await mod.initUNetFromURL(url, backend, opts);
+      } catch (e) {
+        const small = oidnUrl(OIDN_SMALL);
+        if (url === small) throw e;
+        console.warn('OIDN: large weights unavailable, using the small ones:', e);
+        return await mod.initUNetFromURL(small, backend, opts);
+      }
+    }
+  };
+}
 let generation = 0;
 let scale = 0;
 let noise = CONFIG.PATH.noise;
@@ -99,18 +125,20 @@ export async function startModern(onPhase: (msg: string) => void): Promise<boole
     let device = shared?.device;
     if (!device) {
       try {
+        const { createDevice } = await import('../pathtracer/device.ts');
         if (!standalone || standalone.isLost()) standalone = await createDevice();
         device = standalone;
       } catch { return null; }
     }
     const t = tracer ??= await import('../pathtracer/index.ts');
+    const out: PathOutputModule | null = shared ? await import('../backends/three/post/path-output.ts') : null;
     if (gen !== generation) return false;
     active = t;
     pathPhase = phase;
     pt = t.pt;
     t.setNoiseTarget(noise);
     t.setPathScale(scale);
-    if (shared) sink = pathOutput(shared.post, renderer.toneMappingExposure);
+    if (shared && out) sink = out.pathOutput(shared.post, renderer.toneMappingExposure);
     else {
       overlay = t.createOverlayCanvas(renderer.domElement.parentElement!);
       overlay.width = renderer.domElement.width;
@@ -120,8 +148,7 @@ export async function startModern(onPhase: (msg: string) => void): Promise<boole
       canvas: overlay ?? renderer.domElement, device, presentHdr: sink?.present,
       images: photoImages, lighting: pathLighting(), exposure: pathExposure(), onPhase,
       maxDepth: isMobile ? CONFIG.PATH.mobileBounces : CONFIG.PATH.bounces,
-      oidn: { load: () => import('oidn-webgpu'), weightsUrl:
-        new URL('oidn/' + (isMobile ? 'rt_hdr_alb_nrm_small.tza' : 'rt_hdr_alb_nrm.tza'), document.baseURI).href }
+      oidn: { load: loadOidn, weightsUrl: oidnWeights() }
     });
     if (gen === generation && !result) detach();
     return result;

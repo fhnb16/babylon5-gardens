@@ -39,13 +39,16 @@ export interface InstancedOptions {
   sphere?: readonly number[] | null;
   frustumCulled: boolean;
   renderOrder?: number;
+  /** use this attribute (over `matrices`) as instanceMatrix — shared by several
+      meshes so it uploads once per change (dynamics: body + lamps) */
+  matrixAttribute?: THREE.InstancedBufferAttribute;
 }
 
 /** InstancedMesh whose attributes WRAP the given arrays (no copy). */
 export function makeInstanced(geo: THREE.BufferGeometry, mat: THREE.Material | THREE.Material[], o: InstancedOptions): THREE.InstancedMesh {
   const cap = o.capacity ?? o.matrices.length / 16;
   const im = new THREE.InstancedMesh(geo, mat, cap);
-  im.instanceMatrix = new THREE.InstancedBufferAttribute(o.matrices, 16);
+  im.instanceMatrix = o.matrixAttribute ?? new THREE.InstancedBufferAttribute(o.matrices, 16);
   if (o.colors) im.instanceColor = new THREE.InstancedBufferAttribute(o.colors, 3);
   if (o.wind) im.userData.b5Wind = new THREE.InstancedBufferAttribute(o.wind, 2);
   im.count = o.count ?? cap;

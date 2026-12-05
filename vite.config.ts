@@ -69,18 +69,60 @@ function pwaFiles(): Plugin {
   };
 }
 
-export default defineConfig({
+/* ═══════════════════════════════════════════════════════════════════════════
+   Отпечаток ядра для кэша мира (app/cache.ts)
+
+   Описание мира и пиксели текстур целиком определяются кодом core/ и
+   параметрами мира. Кэш в IndexedDB помечает записи VERSION и этим
+   отпечатком: правка ядра без смены версии тоже сбрасывает кэш. Считается
+   только при сборке (в режиме разработки кэш выключен).
+   ═══════════════════════════════════════════════════════════════════════════ */
+function coreHash(root: string): string {
+  const dir = resolve(root, 'core');
+  const files = readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter(f => f.isFile() && f.name.endsWith('.ts') && !f.name.endsWith('.test.ts'))
+    .map(f => resolve(f.parentPath, f.name))
+    .filter(p => !/[\\/]test[\\/]/.test(p.slice(dir.length)))
+    .sort();
+  const h = createHash('sha256');
+  for (const p of files) h.update(p.slice(dir.length).replaceAll('\\', '/')).update('\0').update(readFileSync(p));
+  return h.digest('hex').slice(0, 16);
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   Чанки и modulepreload
+
+   Классический запуск (по умолчанию, и на Android TV, где заставка
+   поднимает страницу с нуля при каждом старте) не должен качать и
+   разбирать то, что ему не нужно: WebGPURenderer и узловые материалы
+   (three/webgpu, three/tsl), трассировщики (pathtracer/, three-gpu-
+   pathtracer), OIDN. Они загружаются динамическим import() и ложатся в
+   свои чанки сами. Ручные группы (codeSplitting.groups) НЕ заводим: группа
+   тянет за собой зависимости (three.core, three-mesh-bvh), и стартовый
+   чанк начинал статически импортировать «ленивый». Фильтр ниже лишь
+   страхует: чанк трассировщика (pathtracer-*) index.html не предзагружает.
+   ═══════════════════════════════════════════════════════════════════════════ */
+const LAZY_CHUNK = /(?:^|\/)pathtracer-[\w-]+\.js$/;
+
+export default defineConfig(({ command }) => ({
   base: './',
   publicDir: 'public',
+  define: {
+    __B5_CORE_HASH__: JSON.stringify(command === 'build' ? coreHash(import.meta.dirname) : '')
+  },
   build: {
     outDir: 'dist',
     target: 'es2022',
     emptyOutDir: true,
     /* three сам по себе ~550 КБ — предупреждение о «большом чанке» тут шум */
-    chunkSizeWarningLimit: 1024
+    chunkSizeWarningLimit: 1024,
+    modulePreload: {
+      resolveDependencies: (_file: string, deps: string[], ctx: { hostType: 'html' | 'js' }) =>
+        ctx.hostType === 'html' ? deps.filter(d => !LAZY_CHUNK.test(d)) : deps
+    }
   },
   worker: {
-    format: 'es'
+    format: 'es' as const
   },
   plugins: [pwaFiles()]
-});
+}));

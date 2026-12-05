@@ -5,6 +5,8 @@ import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
@@ -22,6 +24,7 @@ class GardensActivity : Activity() {
         super.onCreate(state)
         waitingForPermission = state?.getBoolean("waitingForInstallPermission") == true
         val tv = resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK == Configuration.UI_MODE_TYPE_TELEVISION
+        window.setBackgroundDrawable(ColorDrawable(Color.BLACK))
         if (tv) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         station = StationView(this, tv, false) { finish() }
         setContentView(station)
@@ -31,6 +34,7 @@ class GardensActivity : Activity() {
     override fun onResume() {
         super.onResume()
         current = WeakReference(this)
+        station.resumeTimers()
         station.onResume()
         if (Updates.showPendingConfirmation(this)) return
         if (waitingForPermission) {
@@ -85,6 +89,8 @@ class GardensActivity : Activity() {
     override fun onPause() {
         if (current?.get() === this) current = null
         station.onPause()
+        // Timers are process-wide: a running screensaver in this process must keep its own.
+        if (!GardensDream.active) station.pauseTimers()
         super.onPause()
     }
     override fun onDestroy() { station.release(); super.onDestroy() }

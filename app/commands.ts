@@ -10,6 +10,7 @@ import { setClean, setTrace, stopTracing, togglePath, toggleDenoisePause,
 import { closeSheets, toggleSheet, openSheet, anySheetOpen } from './ui/sheets.ts';
 import { setDayIcon, showSnd } from './ui/hud.ts';
 import { isOverlayOpen, openOverlay, closeOverlay } from './ui/tv-overlay.ts';
+import { stepRenderScale, toggleAntiAliasing, toggleFpsCounter } from './ui/settings.ts';
 import { onAction } from './input/actions.ts';
 import { clamp } from '../core/math/scalar.ts';
 import { ctl } from '../js/controls.js';
@@ -97,4 +98,10 @@ export function initCommands() {
     $('bSpd').classList.toggle('on', fast);
   });
   onAction('cancel', () => { cancelFly(); stopTracing(); });
+
+  /* --- производительность: пути шторки настроек (ui/settings.ts) ---
+     arg < 0 — предыдущее значение масштаба, иначе следующее */
+  onAction('cycleRenderScale', d => stepRenderScale(d ?? 1));
+  onAction('toggleAA', toggleAntiAliasing);
+  onAction('toggleFps', toggleFpsCounter);
 }

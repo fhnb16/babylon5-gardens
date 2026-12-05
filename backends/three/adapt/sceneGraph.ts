@@ -6,6 +6,11 @@
      'node'   — WebGPURenderer (WebGPU or its WebGL2 fallback), TSL node
                 materials from the shared core kernels (materials/node.ts);
                 billboards become instanced sprites (tsl/billboards.ts).
+                That module is passed in (opts.nodeMaterials, loaded by
+                materials/load.ts), never imported here statically.
+   opts.render (adapt/render-options.ts): cheaper drawing for weak GPUs —
+   fewer axis lights, hull program variants, opaque far crowns, grass and
+   blob decals only near the camera; absent = exactly the default world.
    Default: 'node' for a WebGPURenderer, 'legacy' otherwise. Geometry,
    instancing, LOD, dynamics, lights, textures and the palette are shared.
 
@@ -41,14 +46,14 @@ import {
   createHullUniforms, createLegacyMaterial, createWindUniforms, type HullUniforms, type WindUniforms
 } from '../materials/legacy.ts';
 import { createTextureSet, type RendererLike, type TextureSet } from './textures.ts';
-import { createNodeMaterial, isHullDesc, setHullNodes, type NodeMaterialContext } from '../materials/node.ts';
-import { createHullNodeUniforms } from '../tsl/hull.ts';
-import { createWindNodeUniforms } from '../tsl/wind.ts';
-import { createSpriteBillboard } from '../tsl/billboards.ts';
-import { pulled } from '../tsl/kernelBridge.ts';
+/* node flavour: TYPE imports only — the module itself arrives as
+   opts.nodeMaterials (materials/load.ts), so the classic app's entry chunk
+   does not carry three's node system */
+import type { NodeMaterialContext } from '../materials/node.ts';
+import type { NodeMaterialsModule } from '../materials/load.ts';
 import { dayState, numOrRef } from '../materials/legacy.ts';
-import * as TSL from 'three/tsl';
 import type { MeshStandardNodeMaterial, SpriteNodeMaterial } from 'three/webgpu';
+import type { WorldRenderOptions } from './render-options.ts';
 import { toBufferGeometry } from './geometry.ts';
 import { chunkBuckets, makeInstanced } from './instancing.ts';
 import { createLod, type ThreeLod } from './lod.ts';
@@ -91,6 +96,12 @@ export interface ThreeWorldOptions {
   roughnessAlpha?: boolean;
   /** water mirror strength; default = the quality preset's `mirror` */
   mirror?: number;
+  /** render-side options for weak GPUs (adapt/render-options.ts); absent =
+      everything exactly as before. Never changes what is generated. */
+  render?: WorldRenderOptions;
+  /** the node-material module (materials/load.ts loadNodeMaterials());
+      required for the 'node' flavour, unused by 'legacy' */
+  nodeMaterials?: NodeMaterialsModule;
 }
 
 export interface ThreeWorld {
@@ -175,11 +186,48 @@ const isSectored = (m: MeshDesc): boolean => !!m.instances && !m.dynamic && !!m.
 /* the glow axial billboard (core/scene/ambient.ts) */
 const GLOW_ROLE = 'glow';
 
+/* render option grassNear: populations drawn only within the crown LOD's near ring */
+const NEAR_ROLES = ['tufts', 'blob'];
+
+const isMasked = (scene: SceneDesc, id: string): boolean => {
+  const a = scene.materials[id]?.alpha;
+  return typeof a === 'object' && 'mask' in a;
+};
+
+/**
+ * Render option crownsOpaque: an alpha-masked LOD level (the far crowns:
+ * crossed leaf quads, alpha test 0.5, double-sided) draws the geometry and
+ * material of the nearest opaque level below it instead (the faceted mid
+ * crown, flat-shaded, vertex + instance colours). Why not alpha-to-coverage:
+ * coverage written by the shader (discard OR alpha-to-coverage) forces late
+ * depth/HSR on PowerVR and disables Forward Pixel Kill / early-ZS on Mali —
+ * exactly what the option is for — and A2C needs an MSAA target (the classic
+ * post chain renders TAA without one) and conflicts with the photo-mode
+ * roughness → alpha patch. The opaque crown is discard-free, texture-free and
+ * front-sided; it costs ~20 instead of 6 triangles per far tree (vertex work
+ * is cheap here, fragments are not). Mesh names and roles are unchanged.
+ */
+function opaqueLevels(scene: SceneDesc, d: LodSetDesc): LodSetDesc['levels'] {
+  return d.levels.map((l, li) => {
+    if (!isMasked(scene, l.material)) return l;
+    for (let j = li - 1; j >= 0; j--) {
+      if (!isMasked(scene, d.levels[j].material)) return { ...l, geometry: d.levels[j].geometry, material: d.levels[j].material };
+    }
+    return l;
+  });
+}
+
 export function createThreeWorld(scene: SceneDesc,
   renderer: RendererLike & { isWebGPURenderer?: boolean; toneMapping?: THREE.ToneMapping; toneMappingExposure?: number },
   opts: ThreeWorldOptions = {}): ThreeWorld {
   const flavour: MaterialFlavour = opts.materials ?? (renderer.isWebGPURenderer ? 'node' : 'legacy');
   const isNode = flavour === 'node';
+  const nm = isNode ? opts.nodeMaterials : null;
+  if (isNode && !nm) {
+    throw new Error("createThreeWorld: the 'node' material flavour needs opts.nodeMaterials " +
+      '(the module loadNodeMaterials resolves to, backends/three/materials/load.ts)');
+  }
+  const R: WorldRenderOptions = opts.render ?? {};
   const quality = scene.params.quality;
   const Q = CORE_CONFIG.QUALITY[quality] || CORE_CONFIG.QUALITY.HIGH;
   const useCollider = opts.collider !== false;
@@ -203,7 +251,8 @@ export function createThreeWorld(scene: SceneDesc,
     background.copy(c);
   }
 
-  const lights = createLights(scene.rasterLights);
+  /* render option `lights`: only the middle axis lights (adapt/lights.ts) */
+  const lights = createLights(scene.rasterLights, R.lights);
   sceneGroup.add(...lights.objects);
 
   const materials = new Map<string, THREE.Material>();
@@ -211,25 +260,30 @@ export function createThreeWorld(scene: SceneDesc,
   const matCtx = {
     texture: (id: string | undefined) => textures.get(id),
     hull: scene.hull, hullU, windU,
-    roughnessAlpha: opts.roughnessAlpha !== false
+    roughnessAlpha: opts.roughnessAlpha !== false,
+    /* render options ripple / mirror / spars: a cheaper hull program */
+    hullVariant: { ripple: R.ripple, mirror: R.mirror, spars: R.spars }
   };
   /* the world's initial settings (the app overrides mirror every frame) */
   const initial = { mirror: opts.mirror ?? Q.mirror ?? 0 };
   const mirror0 = initial.mirror;
+  /* render option mirror: false — the reflection is never compiled in */
+  const mirrorAllowed = R.mirror !== false;
   const displayOut = isNode && typeof opts.output === 'object' && opts.output.mode === 'display' ? opts.output : null;
-  /* node flavour: node uniforms pull from hullU / windU / fog (one source of truth) */
-  const sizeK = TSL.uniform(Math.tan(Math.PI * 31 / 180));
-  const nodeCtx: NodeMaterialContext | null = isNode ? {
+  /* node flavour: node uniforms pull from hullU / windU / fog (one source of
+     truth); ripple / spars variants are classic-only (the TV path) */
+  const sizeK = nm ? nm.uniform(Math.tan(Math.PI * 31 / 180)) : null;
+  const nodeCtx: NodeMaterialContext | null = nm ? {
     texture: (id: string | undefined) => textures.get(id),
     hull: scene.hull,
-    hullN: createHullNodeUniforms(hullU),
-    windN: createWindNodeUniforms(windU),
-    fogDensity: pulled(() => fog.density),
-    mirror: mirror0 > 0,
+    hullN: nm.createHullNodeUniforms(hullU),
+    windN: nm.createWindNodeUniforms(windU),
+    fogDensity: nm.pulled(() => fog.density),
+    mirror: mirror0 > 0 && mirrorAllowed,
     display: displayOut ? {
-      fogColor: TSL.uniform(fog.color),
-      fogDensity: pulled(() => fog.density),
-      exposure: pulled(() => displayOut.exposure),
+      fogColor: nm.uniform(fog.color),
+      fogDensity: nm.pulled(() => fog.density),
+      exposure: nm.pulled(() => displayOut.exposure),
       aces: displayOut.toneMapping !== 'none'
     } : null
   } : null;
@@ -240,9 +294,9 @@ export function createThreeWorld(scene: SceneDesc,
     if (m) return m;
     const d: MaterialDesc | undefined = scene.materials[id];
     if (!d) throw new Error(`createThreeWorld: unknown material '${id}'`);
-    if (nodeCtx) {
-      m = createNodeMaterial(d, nodeCtx);
-      if (isHullDesc(d)) hullNodeMats.push({ mat: m as MeshStandardNodeMaterial, desc: d });
+    if (nm && nodeCtx) {
+      m = nm.createNodeMaterial(d, nodeCtx);
+      if (nm.isHullDesc(d)) hullNodeMats.push({ mat: m as MeshStandardNodeMaterial, desc: d });
 
     } else {
       m = createLegacyMaterial(d, matCtx);
@@ -281,15 +335,16 @@ export function createThreeWorld(scene: SceneDesc,
   for (const it of buildOrder(scene)) {
     if (it.kind === 'lod') {
       const d = it.desc;
-      const lod = createLod(d, d.levels.map(l => geoOf(l.geometry)), d.levels.map(l => matOf(l.material)));
+      const lv = R.crownsOpaque ? opaqueLevels(scene, d) : d.levels;
+      const lod = createLod(d, lv.map(l => geoOf(l.geometry)), lv.map(l => matOf(l.material)));
       lods.push(lod);
       for (const o of lod.objects) put(o.name.replace(/\.s\d+$/, ''), o, 'station');
       continue;
     }
     if (it.kind === 'billboard') {
       const d = it.desc;
-      if (isNode) {
-        const sb = createSpriteBillboard(d, matOf(d.material) as SpriteNodeMaterial, sizeK, numOrRef(d.size, dayState(), 1));
+      if (nm && sizeK) {
+        const sb = nm.createSpriteBillboard(d, matOf(d.material) as SpriteNodeMaterial, sizeK, numOrRef(d.size, dayState(), 1));
         billboards.push({ desc: d, setSize: sb.setSize, color: sb.color });
         disposables.push(() => sb.dispose());
         put(d.role, sb.object, d.parent);
@@ -314,7 +369,7 @@ export function createThreeWorld(scene: SceneDesc,
       if (m.dynamic) {
         const im = makeInstanced(geo, mat, {
           name: m.role, matrices: dynamics.arrays[m.dynamic] as Float32Array, colors: I.colors, wind: I.wind,
-          frustumCulled: false, renderOrder
+          frustumCulled: false, renderOrder, matrixAttribute: dynamics.matrixAttribute(m.dynamic)
         });
         dynamics.meshes[m.dynamic].push(im);
         put(m.role, im, m.parent);
@@ -346,6 +401,15 @@ export function createThreeWorld(scene: SceneDesc,
     if (wantBvh && !collider) collider = mesh;
   }
 
+  /* render option grassNear: grass tufts and blob decals only within the crown
+     LOD's near ring, classified on the crown passes (adapt/lod.ts addNearSet) */
+  if (R.grassNear && lods.length) {
+    const crowns = lods.find(l => l.desc.role === 'crowns') ?? lods[0];
+    for (const role of NEAR_ROLES) {
+      crowns.addNearSet((objects.get(role) ?? []).filter((o): o is THREE.InstancedMesh => (o as THREE.InstancedMesh).isInstancedMesh));
+    }
+  }
+
   const collision = collider ? createCollision(collider) : null;
 
   const targets: PaletteTargets = { fog, background, lights, glows, hullU, materials: driven, billboards };
@@ -372,15 +436,16 @@ export function createThreeWorld(scene: SceneDesc,
     if (!displayOut) return;
     background.setRGB(srgbEncode(fog.color.r), srgbEncode(fog.color.g), srgbEncode(fog.color.b));
   };
-  /* node flavour: the mirror branch is compiled in only while the mirror is on */
-  let mirrorBuilt = mirror0 > 0;
+  /* node flavour: the mirror branch is compiled in only while the mirror is on
+     (and the render options allow it) */
+  let mirrorBuilt = mirror0 > 0 && mirrorAllowed;
   const syncNode = (camera: THREE.Camera): void => {
     const pc = camera as THREE.PerspectiveCamera;
-    if (pc.isPerspectiveCamera) sizeK.value = Math.tan(THREE.MathUtils.degToRad(pc.fov) / 2) / Math.max(1e-6, pc.zoom);
-    const want = world.mirror > 0;
-    if (nodeCtx && want !== mirrorBuilt) {
+    if (pc.isPerspectiveCamera && sizeK) sizeK.value = Math.tan(THREE.MathUtils.degToRad(pc.fov) / 2) / Math.max(1e-6, pc.zoom);
+    const want = world.mirror > 0 && mirrorAllowed;
+    if (nm && nodeCtx && want !== mirrorBuilt) {
       mirrorBuilt = want;
-      for (const h of hullNodeMats) setHullNodes(h.mat, h.desc, nodeCtx, want);
+      for (const h of hullNodeMats) nm.setHullNodes(h.mat, h.desc, nodeCtx, want);
     }
 
   };
@@ -398,7 +463,12 @@ export function createThreeWorld(scene: SceneDesc,
       time += dt;
       hullU.uTime.value = time;
       camera.getWorldPosition(camW);
-      stationGroup.updateMatrixWorld();
+      /* only what is read before the render: the station's own matrix
+         (worldToLocal) and the collider's (camera sweeps); the render's scene
+         pass updates the rest — updateMatrixWorld() here recomposed every
+         station object a second time per frame */
+      stationGroup.updateWorldMatrix(true, false);
+      collider?.updateWorldMatrix(false, false);
       camS.copy(camW);
       stationGroup.worldToLocal(camS);
       dynamics.step(dt, { traffic: world.trafficOn });

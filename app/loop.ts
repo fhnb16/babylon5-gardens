@@ -8,7 +8,9 @@ import { updateTour } from './tour.ts';
 import { ride, updateRide } from './ride.ts';
 import { showTrace, traceReport } from './photo-mode.ts';
 import { grabShot } from './shot.ts';
-import { adaptFrame } from './perf.ts';
+import { adaptFrame, probeHz } from './perf.ts';
+import { benchFrame } from './bench.ts';
+import { posterTick } from './poster.ts';
 import { setDayIcon } from './ui/hud.ts';
 import { pollGamepads } from './input/gamepad.ts';
 import { TEX } from '../core/textures/ids.ts';
@@ -28,16 +30,32 @@ let cycleT = 0;
 const _vAudio = new THREE.Vector3(), _ptPrev = new THREE.Vector3();
 const _ptOrient = new THREE.Quaternion();
 
+/* Сырой интервал кадра — для адаптации и замера. Шаг симуляции ниже
+   ограничен 0.05 с (иначе после рывка камера прыгает), но адаптации нужен
+   настоящий: ограниченный прятал провалы ниже 20 fps — на ТВ-чипе именно
+   там и живёт LOW. Интервал через паузу (скрытая вкладка, потеря контекста)
+   и кадр смены мира (пересборка блокирует поток) не считаются. */
+let rawPrev = 0;
+let rawWorld: typeof world = null;
+let firstFrame = true;
+
 /** Запуск цикла: классический — requestAnimationFrame, WebGPURenderer —
     setAnimationLoop (только в нём three двигает кадр узлов: см. boot.ts) */
 export function loop() {
+  /* частота экрана меряется, пока собирается мир (perf.ts) */
+  probeHz();
+  document.addEventListener('visibilitychange', () => { rawPrev = 0; });
   startLoop(renderer, frame);
 }
 
 function frame() {
-  if (app.paused) return;
+  const now = performance.now();
+  let rawDt = rawPrev > 0 ? (now - rawPrev) / 1000 : 0;
+  rawPrev = now;
+  if (app.paused) { rawPrev = 0; return; }
   /* мир собирается асинхронно (текстуры в workers): до него кадр не рисуется */
   if (!world) return;
+  if (world !== rawWorld) { rawWorld = world; rawDt = 0; }
   clock.update();
   const frameDt = Math.min(0.05, clock.getDelta());
   /* Пауза по действию: мир, тур и цикл фаз стоят, кадр рисуется дальше —
@@ -136,9 +154,16 @@ function frame() {
   /* классический — цепочка js/photo.js, новый путь — RenderPipeline (boot.ts) */
   if (isClassic()) renderFrame(renderer, scene, camera, worldGroup.rotation.z);
   else renderNow(renderer, scene, camera, worldGroup.rotation.z);
+  /* постер заставки снимается сразу после кадра, пока буфер канваса цел
+     (poster.ts) — до снимка экрана, который может перерисовать кадр */
+  posterTick(renderer.domElement, performance.now());
   /* Сигнал готовности для браузерного дымового теста: первый кадр отрисован */
   if (!window.__b5ready) window.__b5ready = true;
+  if (firstFrame) { firstFrame = false; performance.mark('b5:first-frame'); }
   if (app.shotPending) { app.shotPending = false; grabShot(); }
 
-  adaptFrame(frameDt);
+  if (rawDt > 0) {
+    adaptFrame(rawDt);
+    benchFrame(rawDt);
+  }
 }

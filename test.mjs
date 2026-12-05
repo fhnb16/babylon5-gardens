@@ -149,7 +149,8 @@ const APP_FILES = [
   'app/ui/teleport-menu.ts', 'app/ui/settings.ts', 'app/ui/help.ts', 'app/ui/tv-overlay.ts',
   'app/perf.ts', 'app/loop.ts', 'app/commands.ts', 'app/tv-mode.ts', 'app/tv.ts',
   'app/input/actions.ts', 'app/input/keyboard.ts', 'app/input/remote.ts',
-  'app/input/pointer.ts', 'app/input/touch.ts', 'app/input/gamepad.ts', 'app/main.ts'
+  'app/input/pointer.ts', 'app/input/touch.ts', 'app/input/gamepad.ts', 'app/main.ts',
+  'app/gpu-tier.ts', 'app/poster.ts', 'app/bench.ts', 'app/cache.ts'
 ];
 const readSrc = f => readFileSync(new URL('./' + f, import.meta.url), 'utf8');
 const readApp = () => APP_FILES.map(readSrc).join('\n');
@@ -4335,8 +4336,9 @@ const fakeRenderer = { capabilities: { getMaxAnisotropy: () => 8 } };
   const prefsSrc = readSrc('app/prefs.ts'), mainSrc = readSrc('app/main.ts');
   ok(/CONFIG\.GREEN_K = g/.test(prefsSrc) && /target\.quality = prefs\.get\('quality'/.test(prefsSrc),
      'applyStoredWorld читает и качество, и густоту зелени');
-  ok(mainSrc.indexOf('applyStoredWorld(app)') > 0 && mainSrc.indexOf('applyStoredWorld(app)') < mainSrc.indexOf('boot()'),
-     'И зовётся до первой сборки мира');
+  /* второй аргумент — потолок густоты зелени профиля ТВ (cappedGreen) */
+  const aw = mainSrc.indexOf('applyStoredWorld(app');
+  ok(aw > 0 && aw < mainSrc.indexOf('boot()'), 'И зовётся до первой сборки мира');
 
   /* настройки ТВ-режима и геймпада — в CONFIG */
   ok(CONFIG.TV && CONFIG.TV.overlayIdleMs > 0 && CONFIG.TV.longPressMs > 0 && CONFIG.TV.tourHolds.length >= 3,

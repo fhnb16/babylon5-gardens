@@ -180,6 +180,22 @@ describe('action table', () => {
     }
   });
 
+  it('performance actions: labelled, bound to free keys, reachable from the TV menu', () => {
+    const perf = ['cycleRenderScale', 'toggleAA', 'toggleFps'] as const;
+    for (const a of perf) {
+      expect(ACTIONS).toContain(a);
+      expect(ACTION_LABELS[a], a).toBeTruthy();
+    }
+    expect(keyToAction({ key: 'v', code: 'KeyV' }, false)).toBe('cycleRenderScale');
+    expect(keyToAction({ key: 'м', code: 'KeyV' }, false)).toBe('cycleRenderScale');   // Russian layout
+    expect(keyToAction({ key: 'n', code: 'KeyN' }, false)).toBe('toggleAA');
+    expect(keyToAction({ key: 'i', code: 'KeyI' }, true)).toBe('toggleFps');             // TV with a keyboard
+    /* the D-pad stays free: no remote key is spent on them */
+    for (const a of perf) expect(Object.values(REMOTE_MAP)).not.toContain(a);
+    const menu = readFileSync(new URL('../app/ui/tv-overlay.ts', import.meta.url), 'utf8');
+    for (const a of perf) expect(menu, a).toContain(`dispatch('${a}'`);
+  });
+
   it('maps only known actions', () => {
     const known = new Set<Action>(ACTIONS);
     for (const a of [...Object.values(KEYBOARD_MAP), ...Object.values(REMOTE_MAP)]) {

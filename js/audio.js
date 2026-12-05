@@ -31,6 +31,19 @@ function riverArc(tDeg) {
   return best * D2R * CONFIG.R;
 }
 
+/** То же, что fieldAt, но в готовый объект — для покадрового пути без аллокаций */
+function fieldInto(out, p) {
+  const r = Math.hypot(p.x, p.y);
+  out.t = Math.atan2(p.x, p.y); out.r = r; out.z = p.z; out.alt = CONFIG.R - r;
+  return out;
+}
+const scratchField = { t: 0, r: 0, z: 0, alt: 0 };
+
+/** Шаг громкости слоя к цели; k — доля пути за кадр */
+function easeGain(node, target, k) {
+  node.gain.value += (target - node.gain.value) * k;
+}
+
 /** Журчание слышно только вблизи русла — и по дуге, и по высоте */
 export function waterLevel(f) {
   const tDeg = ((f.t / D2R) % 360 + 360) % 360;
@@ -185,16 +198,16 @@ function birdCall(level) {
  */
 export function updateAudio(dt, local, speed, dayMix) {
   if (!running || !layers) return;
-  const f = fieldAt(local);
+  /* Ни одной аллокации за кадр: поле считается в общий объект, а подтяжка
+     громкости — функция модуля (раньше каждый кадр создавались объект и два
+     замыкания, а на слабом ТВ-чипе это лишняя работа сборщику мусора). */
+  const f = fieldInto(scratchField, local);
   const A = CONFIG.AUDIO;
-  const ramp = v => Math.min(1, dt * 3);   // плавно, чтобы не щёлкало
+  const k = Math.min(1, dt * 3);   // плавно, чтобы не щёлкало
 
-  const set = (node, target) => {
-    node.gain.value += (target - node.gain.value) * ramp();
-  };
-  set(layers.wind, windLevel(f, speed) * A.wind);
-  set(layers.water, waterLevel(f) * A.water);
-  set(layers.hum, humLevel(f) * A.hum);
+  easeGain(layers.wind, windLevel(f, speed) * A.wind, k);
+  easeGain(layers.water, waterLevel(f) * A.water, k);
+  easeGain(layers.hum, humLevel(f) * A.hum, k);
 
   const birds = birdLevel(f, dayMix);
   birdTimer -= dt;

@@ -61,6 +61,8 @@ export function createCollision(mesh: THREE.Mesh): Collision {
   const ray = new THREE.Raycaster();
   (ray as THREE.Raycaster & { firstHitOnly?: boolean }).firstHitOnly = true;
   const dir = new THREE.Vector3();
+  /* reused hit list: a sweep runs every frame, a fresh array each time is garbage */
+  const hits: THREE.Intersection[] = [];
   return {
     mesh,
     sweep(prev, next, radius) {
@@ -70,7 +72,10 @@ export function createCollision(mesh: THREE.Mesh): Collision {
       dir.divideScalar(dist);
       ray.set(prev, dir);
       ray.far = dist + radius;
-      const hit = ray.intersectObject(mesh, false)[0];
+      hits.length = 0;
+      ray.intersectObject(mesh, false, hits);
+      const hit = hits[0];
+      hits.length = 0;
       if (hit && hit.distance < dist + radius) {
         next.copy(prev).addScaledVector(dir, Math.max(0, hit.distance - radius));
         return true;

@@ -136,7 +136,115 @@ export function createWindUniforms(hullU: HullUniforms): WindUniforms {
 
 type Shader = THREE.WebGLProgramParametersWithUniforms;
 
-export function patchHullMaterial(mat: THREE.Material, hullU: HullUniforms, nArm: number, nSpar: number): void {
+/**
+ * Render-side hull program variant (adapt/render-options.ts). A field set to
+ * false drops that code from the GLSL entirely (a cheaper program for weak
+ * tile-based GPUs); absent/true = the full legacy patch. With every part on,
+ * the injected source, the defines and the cache key are exactly the legacy
+ * ones. Variants add a `B5_HULL_NO_*` define per dropped part (visible in the
+ * program and its cache key) and a matching customProgramCacheKey suffix.
+ *   ripple — the 5-wave normal perturbation of the water;
+ *   mirror — the analytic water reflection (uMirror then has no effect);
+ *   spars  — the analytic truss shadow loop.
+ */
+export interface HullVariant {
+  ripple?: boolean;
+  mirror?: boolean;
+  spars?: boolean;
+}
+
+export function patchHullMaterial(mat: THREE.Material, hullU: HullUniforms, nArm: number, nSpar: number,
+  variant: HullVariant = {}): void {
+  const ripple = variant.ripple !== false, mirror = variant.mirror !== false, spars = variant.spars !== false;
+  /* the GLSL pieces below concatenate to the legacy patch verbatim when all are on */
+  const sparCode = spars ? `
+
+        // тень фермы: угловой створ × локальность по z
+        float zt = 0.0;
+        for ( int j = 0; j < ${nSpar}; j++ )
+          zt = max( zt, 1.0 - smoothstep( 0.0, uSparZW, abs( vZo - uSparZ[j] ) ) );
+
+        if ( zt > 0.002 ) {
+          float shade = 1.0;
+          for ( int i = 0; i < ${nArm}; i++ ) {
+            float d = vTh - uArm[i];
+            d = mod( d + PI, 2.0 * PI ) - PI;
+            shade -= uSparShade * zt * ( 1.0 - smoothstep( 0.0, uArmW, abs( d ) ) );
+          }
+          diffuseColor.rgb *= clamp( shade, 0.25, 1.0 );
+        }` : '';
+  const rippleCode = ripple ? `
+          vec2 P = vec2( vMapUv.x * 314.0, vMapUv.y * 300.0 );
+          P.y -= uTime * uFlow;
+          float t = uTime;
+          float near = 1.0 - wFar;
+
+          vec2 rip = vec2( 0.0 );
+          rip += vec2( 1.00, 0.14 ) * cos( dot( P, vec2(  7.9,  1.1 ) ) + t * 2.1 );
+          rip += vec2( 0.74, -0.11 ) * cos( dot( P, vec2( 12.7, -1.9 ) ) - t * 2.8 );
+          rip += vec2( 0.46, 0.08 ) * cos( dot( P, vec2( 23.3,  3.1 ) ) + t * 4.2 ) * near;
+          rip += vec2( 0.28, -0.06 ) * cos( dot( P, vec2( 41.1, -4.7 ) ) - t * 5.9 ) * near;
+          rip += vec2( 0.22, 0.55 ) * cos( dot( P, vec2( 1.7, 0.9 ) ) + t * 0.8 );
+
+          float amp = uRipple * hullMask.r * ( 0.45 + 0.55 * near );
+          vec3 wn = normalize( nonPerturbedNormal + ( vTanU * rip.x + vTanV * rip.y ) * amp );
+          normal = normalize( mix( normal, wn, hullMask.r ) );
+` : `
+          vec2 rip = vec2( 0.0 );
+          float amp = 0.0;
+`;
+  const mirrorCode = mirror ? `
+          if ( uMirror > 0.001 && hullMask.r > 0.02 ) {
+            float sT = sin( vTh ), cT = cos( vTh );
+            vec3 Pw = vec3( sT * uHullR, cT * uHullR, vZo );
+            vec3 up = vec3( -sT, -cT, 0.0 );
+            vec3 tu = vec3( cT, -sT, 0.0 );
+            vec3 tv = vec3( 0.0, 0.0, 1.0 );
+            vec3 Nw = normalize( up + ( tu * rip.x + tv * rip.y ) * amp );
+            vec3 Vw = normalize( Pw - uCamObj );
+            vec3 Rw = reflect( Vw, Nw );
+
+            vec3 got = vec3( 0.0 );
+            float found = 0.0;
+            float qa = dot( Rw.xy, Rw.xy );
+            if ( qa > 1e-6 ) {
+              float qb = 2.0 * dot( Pw.xy, Rw.xy );
+              float ds = qb * qb - 4.0 * qa * ( dot( Pw.xy, Pw.xy ) - uSunR * uSunR );
+              if ( ds > 0.0 ) {
+                float ts = ( -qb - sqrt( ds ) ) / ( 2.0 * qa );
+                if ( ts > 0.05 && abs( Pw.z + Rw.z * ts ) < uHullL * 0.5 ) {
+                  got = vec3( 1.0, 0.94, 0.78 ) * uSunGlow;
+                  found = 1.0;
+                }
+              }
+              if ( found < 0.5 ) {
+                float dh = qb * qb - 4.0 * qa * ( dot( Pw.xy, Pw.xy ) - uHullR * uHullR );
+                if ( dh > 0.0 ) {
+                  float th2 = ( -qb + sqrt( dh ) ) / ( 2.0 * qa );
+                  vec3 hw = Pw + Rw * th2;
+                  if ( th2 > 0.05 && abs( hw.z ) < uHullL * 0.5 ) {
+                    // u = θ/2π — запечённая развёртка корпуса (v2.12.0: было
+                    // 0.5 − θ/2π, то есть корпус под углом π − θ)
+                    vec2 huv = vec2( fract( atan( hw.x, hw.y ) / 6.28318531 ),
+                                     hw.z / uHullL + 0.5 );
+                    got = texture2D( map, huv ).rgb;
+                    found = 1.0;
+                  }
+                }
+              }
+            }
+            float fr = pow( 1.0 - max( 0.0, dot( -Vw, Nw ) ), 4.0 );
+            totalEmissiveRadiance += got * found * hullMask.r * uMirror
+              * ( 0.04 + 0.96 * fr );
+          }` : '';
+  /* neither ripple nor mirror: the water normal block is not injected at all */
+  const waterNormal = ripple || mirror;
+  const dropped = [ripple ? '' : 'RIPPLE', mirror ? '' : 'MIRROR', spars ? '' : 'SPARS'].filter(Boolean);
+  if (dropped.length) {
+    const defs: Record<string, unknown> = { ...(mat.defines ?? {}) };
+    for (const p of dropped) defs['B5_HULL_NO_' + p] = '';
+    mat.defines = defs;
+  }
   mat.onBeforeCompile = (s: Shader) => {
     Object.assign(s.uniforms, hullU);
 
@@ -188,22 +296,7 @@ export function patchHullMaterial(mat: THREE.Material, hullU: HullUniforms, nArm
           vec2 fp = vec2( vMapUv.x * 314.0, vMapUv.y * 300.0 - uTime * uFlow );
           float f = sin( fp.x * 14.0 + sin( fp.y * 3.1 ) * 2.0 ) * 0.5 + 0.5;
           diffuseColor.rgb += vec3( 0.55, 0.62, 0.66 ) * edge * ( 0.35 + 0.65 * f ) * uFoam;
-        }
-
-        // тень фермы: угловой створ × локальность по z
-        float zt = 0.0;
-        for ( int j = 0; j < ${nSpar}; j++ )
-          zt = max( zt, 1.0 - smoothstep( 0.0, uSparZW, abs( vZo - uSparZ[j] ) ) );
-
-        if ( zt > 0.002 ) {
-          float shade = 1.0;
-          for ( int i = 0; i < ${nArm}; i++ ) {
-            float d = vTh - uArm[i];
-            d = mod( d + PI, 2.0 * PI ) - PI;
-            shade -= uSparShade * zt * ( 1.0 - smoothstep( 0.0, uArmW, abs( d ) ) );
-          }
-          diffuseColor.rgb *= clamp( shade, 0.25, 1.0 );
-        }`)
+        }${sparCode}`)
 
       /* --- ночью улицы и площади светятся сами --- */
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
@@ -220,70 +313,12 @@ export function patchHullMaterial(mat: THREE.Material, hullU: HullUniforms, nArm
         roughnessFactor = mix( roughnessFactor, mix( 0.045, 0.20, wFar ), wet );`)
 
       /* --- рябь на воде: возмущаем нормаль, блик солнца сам поедет --- */
-      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
-        if ( hullMask.r > 0.02 ) {
-          vec2 P = vec2( vMapUv.x * 314.0, vMapUv.y * 300.0 );
-          P.y -= uTime * uFlow;
-          float t = uTime;
-          float near = 1.0 - wFar;
-
-          vec2 rip = vec2( 0.0 );
-          rip += vec2( 1.00, 0.14 ) * cos( dot( P, vec2(  7.9,  1.1 ) ) + t * 2.1 );
-          rip += vec2( 0.74, -0.11 ) * cos( dot( P, vec2( 12.7, -1.9 ) ) - t * 2.8 );
-          rip += vec2( 0.46, 0.08 ) * cos( dot( P, vec2( 23.3,  3.1 ) ) + t * 4.2 ) * near;
-          rip += vec2( 0.28, -0.06 ) * cos( dot( P, vec2( 41.1, -4.7 ) ) - t * 5.9 ) * near;
-          rip += vec2( 0.22, 0.55 ) * cos( dot( P, vec2( 1.7, 0.9 ) ) + t * 0.8 );
-
-          float amp = uRipple * hullMask.r * ( 0.45 + 0.55 * near );
-          vec3 wn = normalize( nonPerturbedNormal + ( vTanU * rip.x + vTanV * rip.y ) * amp );
-          normal = normalize( mix( normal, wn, hullMask.r ) );
-
-          if ( uMirror > 0.001 && hullMask.r > 0.02 ) {
-            float sT = sin( vTh ), cT = cos( vTh );
-            vec3 Pw = vec3( sT * uHullR, cT * uHullR, vZo );
-            vec3 up = vec3( -sT, -cT, 0.0 );
-            vec3 tu = vec3( cT, -sT, 0.0 );
-            vec3 tv = vec3( 0.0, 0.0, 1.0 );
-            vec3 Nw = normalize( up + ( tu * rip.x + tv * rip.y ) * amp );
-            vec3 Vw = normalize( Pw - uCamObj );
-            vec3 Rw = reflect( Vw, Nw );
-
-            vec3 got = vec3( 0.0 );
-            float found = 0.0;
-            float qa = dot( Rw.xy, Rw.xy );
-            if ( qa > 1e-6 ) {
-              float qb = 2.0 * dot( Pw.xy, Rw.xy );
-              float ds = qb * qb - 4.0 * qa * ( dot( Pw.xy, Pw.xy ) - uSunR * uSunR );
-              if ( ds > 0.0 ) {
-                float ts = ( -qb - sqrt( ds ) ) / ( 2.0 * qa );
-                if ( ts > 0.05 && abs( Pw.z + Rw.z * ts ) < uHullL * 0.5 ) {
-                  got = vec3( 1.0, 0.94, 0.78 ) * uSunGlow;
-                  found = 1.0;
-                }
-              }
-              if ( found < 0.5 ) {
-                float dh = qb * qb - 4.0 * qa * ( dot( Pw.xy, Pw.xy ) - uHullR * uHullR );
-                if ( dh > 0.0 ) {
-                  float th2 = ( -qb + sqrt( dh ) ) / ( 2.0 * qa );
-                  vec3 hw = Pw + Rw * th2;
-                  if ( th2 > 0.05 && abs( hw.z ) < uHullL * 0.5 ) {
-                    // u = θ/2π — запечённая развёртка корпуса (v2.12.0: было
-                    // 0.5 − θ/2π, то есть корпус под углом π − θ)
-                    vec2 huv = vec2( fract( atan( hw.x, hw.y ) / 6.28318531 ),
-                                     hw.z / uHullL + 0.5 );
-                    got = texture2D( map, huv ).rgb;
-                    found = 1.0;
-                  }
-                }
-              }
-            }
-            float fr = pow( 1.0 - max( 0.0, dot( -Vw, Nw ) ), 4.0 );
-            totalEmissiveRadiance += got * found * hullMask.r * uMirror
-              * ( 0.04 + 0.96 * fr );
-          }
-        }`);
+      .replace('#include <normal_fragment_maps>', waterNormal ? `#include <normal_fragment_maps>
+        if ( hullMask.r > 0.02 ) {${rippleCode}${mirrorCode}
+        }` : '#include <normal_fragment_maps>');
   };
-  mat.customProgramCacheKey = () => 'b5-hull';
+  const key = 'b5-hull' + dropped.map(p => '-no' + p.toLowerCase()).join('');
+  mat.customProgramCacheKey = () => key;
 }
 
 /** Wind in crowns/bushes/tufts: phase from the instance matrix (legacy patchWindMaterial). */
@@ -348,6 +383,8 @@ export interface LegacyMaterialContext {
   windU: WindUniforms;
   /** legacy patchAllRoughness: roughness → alpha on opaque standard materials */
   roughnessAlpha: boolean;
+  /** cheaper hull program (render options); absent = the full legacy patch */
+  hullVariant?: HullVariant;
 }
 
 const sideOf = (s: MaterialDesc['side']): THREE.Side => (s === 'double' ? THREE.DoubleSide : THREE.FrontSide);
@@ -417,7 +454,7 @@ export function createLegacyMaterial(d: MaterialDesc, ctx: LegacyMaterialContext
 
   const kernels = d.kernels || [];
   if (d.model === 'hull' || kernels.includes('hull')) {
-    patchHullMaterial(mat, ctx.hullU, ctx.hull.armAngles.length, ctx.hull.sparZ.length);
+    patchHullMaterial(mat, ctx.hullU, ctx.hull.armAngles.length, ctx.hull.sparZ.length, ctx.hullVariant);
   }
   if (kernels.includes('wind')) patchWindMaterial(mat, ctx.windU);
   if (kernels.includes('fogFade')) fadeByFog(mat);

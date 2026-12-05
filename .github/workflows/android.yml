@@ -60,11 +60,16 @@ jobs:
           fi
           echo "tag=${TAG:-v$version}" >> "$GITHUB_OUTPUT"
           if [[ "$variant" == Release ]]; then echo 'signed=true' >> "$GITHUB_OUTPUT"; fi
-          bash android/gradlew -p android ":app:assemble$variant"
+          # NewApi (minSdk 26) and friends are lint errors; assets are staged by :app:prepare<Variant>WebAssets.
+          bash android/gradlew -p android ":app:lintDebug" ":app:assemble$variant"
           mkdir -p apk
           name=babylon5-gardens
           if [[ "$variant" == Debug ]]; then name+=-debug; fi
           cp "android/app/build/outputs/apk/${variant,,}/app-${variant,,}.apk" "apk/$name.apk"
+          # Files the WebView app must not ship (see android/app/build.gradle.kts).
+          if unzip -Z1 "apk/$name.apk" | grep -E '^assets/(sw\.js|manifest\.webmanifest|oidn/rt_hdr_alb_nrm\.tza)$'; then
+            echo "::error::APK contains assets that must be excluded"; exit 1
+          fi
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "apk/$name.apk"
       - uses: actions/upload-artifact@v4
         with:

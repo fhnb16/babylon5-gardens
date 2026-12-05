@@ -379,11 +379,11 @@ function makeTargets(w, h) {
   /* Цвет и глубина берутся из одной субпиксельной выборки. Сглаживание
      набирается смещением камеры, без отдельного MSAA-буфера цвета. */
   rtBeauty = new THREE.WebGLRenderTarget(w, h, {
-    type: THREE.HalfFloatType, depthBuffer: true,
+    type: hdrTypeFor(R), depthBuffer: true,
     minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter
   });
   accum = [0, 1].map(() => new THREE.WebGLRenderTarget(w, h, {
-    type: THREE.HalfFloatType, depthBuffer: false,
+    type: hdrTypeFor(R), depthBuffer: false,
     minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter
   }));
 }
@@ -660,18 +660,22 @@ const DENOISE_FRAG = `
    размывает кромку. Здесь вес каждого соседа падает с расстоянием по
    квадратичному ядру, а направление кромки определяется по перепаду яркости:
    вдоль кромки соседи берутся охотнее, поперёк — почти не берутся.
+
+   Это не отдельный проход, а функция easu(), встроенная в финальный проход
+   (FXAA_FRAG): отдельный полноэкранный проход растяжения стоил бы ещё одной
+   записи и чтения всего кадра — на ТВ-чипе, упёртом в пропускную способность
+   памяти, это дороже самого растяжения. Прежде здесь был отдельный проход,
+   но его материал так и не создавался, и кадр просто растягивался билинейно.
    ═══════════════════════════════════════════════════════════════════════════ */
 const UPSCALE_FRAG = `
-  precision highp float;
-  varying vec2 vUv;
-  uniform sampler2D tSrc;
-  uniform vec2 uSrcRes;
-
   float lum( vec3 c ) { return dot( c, vec3( 0.2126, 0.7152, 0.0722 ) ); }
 
-  void main() {
-    vec2 px = 1.0 / uSrcRes;
-    vec2 sp = vUv * uSrcRes - 0.5;
+  /* Кроме самого отсчёта отдаёт то, что нужно резкости, из тех же выборок:
+     границы ближних четырёх текселей (minC/maxC) и среднее внешнего кольца из
+     восьми (ringC). Лишних обращений к памяти резкость не делает. */
+  vec3 easu( sampler2D tSrc, vec2 uv, vec2 srcRes, out vec3 minC, out vec3 maxC, out vec3 ringC ) {
+    vec2 px = 1.0 / srcRes;
+    vec2 sp = uv * srcRes - 0.5;
     vec2 base = ( floor( sp ) + 0.5 ) * px;
     vec2 f = fract( sp );
 
@@ -718,47 +722,41 @@ const UPSCALE_FRAG = `
     len *= 0.25;
 
     /* Вдоль кромки соседи берутся охотнее, поперёк почти не берутся: на этом
-       и держится резкость наклонных границ. */
+       и держится резкость наклонных границ. dir — градиент, то есть
+       направление ПОПЁРЕК кромки; вдоль неё — переставленные компоненты.
+       Раньше сжатие весов шло по самому градиенту, и кромка размывалась
+       поперёк — ровно наоборот задуманному. */
     float dl = length( dir ) + 1e-5;
     vec2 d = dir / dl;
     float stretch = mix( 1.0, 0.28, clamp( dl * 2.0, 0.0, 1.0 ) );
-    vec2 w = mix( vec2( 1.0 ), vec2( stretch ), abs( d ) );
+    vec2 w = mix( vec2( 1.0 ), vec2( stretch ), abs( d.yx ) );
 
     vec2 t = f * f * ( 3.0 - 2.0 * f );
     t = mix( vec2( 0.5 ), t, mix( vec2( 1.0 ), w, 1.0 - len ) );
 
+    minC = min( min( fq, g ), min( j, k ) );
+    maxC = max( max( fq, g ), max( j, k ) );
+    ringC = ( b + c + e + h + i + l + n + o ) * 0.125;
+
     vec3 top = mix( fq, g, t.x );
     vec3 bot = mix( j, k, t.x );
-    gl_FragColor = vec4( mix( top, bot, t.y ), 1.0 );
+    return mix( top, bot, t.y );
   }
 `;
 
+/* Резкость при растяжении — тоже функция финального прохода, а не проход.
+   Нерезкая маска строится по уже прочитанным текселям растяжения: центр
+   против среднего внешнего кольца. Результат зажат в границы ближних четырёх
+   текселей, как в RCAS: подъём не выходит за то, что было в окрестности, и
+   ореолов вокруг кромок (особенно вокруг HDR-трубы) не даёт. */
 const SHARP_FRAG = `
-  precision highp float;
-  varying vec2 vUv;
-  uniform sampler2D tSrc;
-  uniform vec2 uRes;
-  uniform float uAmount;
-
-  float lum( vec3 c ) { return dot( c, vec3( 0.2126, 0.7152, 0.0722 ) ); }
-
-  void main() {
-    vec2 px = 1.0 / uRes;
-    vec3 c = texture2D( tSrc, vUv ).rgb;
-    vec3 n = texture2D( tSrc, vUv + vec2( 0.0, -px.y ) ).rgb;
-    vec3 s = texture2D( tSrc, vUv + vec2( 0.0,  px.y ) ).rgb;
-    vec3 w = texture2D( tSrc, vUv + vec2( -px.x, 0.0 ) ).rgb;
-    vec3 e = texture2D( tSrc, vUv + vec2(  px.x, 0.0 ) ).rgb;
-
+  vec3 sharpen( vec3 c, vec3 ring, vec3 lo, vec3 hi, float amount ) {
     /* Насколько окрестность вообще контрастна. На ровном месте размах близок
        к нулю, и подъём там только вытащил бы зерно. */
-    float mn = min( lum( c ), min( min( lum( n ), lum( s ) ), min( lum( w ), lum( e ) ) ) );
-    float mx = max( lum( c ), max( max( lum( n ), lum( s ) ), max( lum( w ), lum( e ) ) ) );
+    float mn = lum( lo ), mx = lum( hi );
     float contrast = clamp( ( mx - mn ) * 4.0, 0.0, 1.0 );
-
-    vec3 blur = ( n + s + w + e ) * 0.25;
     /* классическая нерезкая маска, но сила следует контрасту */
-    gl_FragColor = vec4( c + ( c - blur ) * uAmount * contrast, 1.0 );
+    return clamp( c + ( c - ring ) * amount * contrast, lo, hi );
   }
 `;
 
@@ -823,9 +821,11 @@ const FXAA_FRAG = `
   precision highp float;
   varying vec2 vUv;
   uniform sampler2D tScene, tGlow, tRays;
-  uniform vec2 uRes;
-  uniform float uExposure, uGlow, uRays, uFxaa;
+  uniform vec2 uRes, uSrcRes;
+  uniform float uExposure, uGlow, uRays, uFxaa, uUp, uSharp;
   ${TONEMAP_GLSL}
+  ${UPSCALE_FRAG}
+  ${SHARP_FRAG}
 
   /* Свечение и лучи складываются с яркостью сцены ДО тонмаппинга —
      так ведёт себя рассеяние света в оптике. */
@@ -839,8 +839,29 @@ const FXAA_FRAG = `
   float luma( vec3 c ) { return dot( c, vec3( 0.299, 0.587, 0.114 ) ); }
 
   void main() {
-    vec2 rcp = 1.0 / uRes;
+    /* Кадр посчитан в доле разрешения: растягиваем с сохранением кромок и
+       подчёркиваем резкостью прямо здесь, в выводе на канвас. FXAA поверх
+       растяжения не идёт: ему нужны растянутые соседи, то есть ещё восемь
+       растяжений на пиксель. Сглаживание в этом режиме даёт TAA или MSAA
+       буфера сцены — до растяжения, как и положено для FSR. */
+    if ( uUp > 0.5 ) {
+      vec3 lo, hi, ring;
+      vec3 up = easu( tScene, vUv, uSrcRes, lo, hi, ring );
+      vec3 hdr = sharpen( up, ring, lo, hi, uSharp ) * uExposure;
+      hdr += texture2D( tGlow, vUv ).rgb * uGlow;
+      hdr += texture2D( tRays, vUv ).rgb * uRays;
+      gl_FragColor = vec4( toScreen( hdr, 1.0 ), 1.0 );
+      return;
+    }
+
     vec3 rgbM = fetch( vUv );
+    /* Без FXAA выходим сразу: каждая fetch() — три чтения текстуры и ACES,
+       и четыре соседа раньше считались впустую до этой проверки. */
+    if ( uFxaa < 0.5 ) {
+      gl_FragColor = vec4( rgbM, 1.0 );
+      return;
+    }
+    vec2 rcp = 1.0 / uRes;
     float lM  = luma( rgbM );
     float lNW = luma( fetch( vUv + vec2( -1.0, -1.0 ) * rcp ) );
     float lNE = luma( fetch( vUv + vec2(  1.0, -1.0 ) * rcp ) );
@@ -850,7 +871,7 @@ const FXAA_FRAG = `
     float lMin = min( lM, min( min( lNW, lNE ), min( lSW, lSE ) ) );
     float lMax = max( lM, max( max( lNW, lNE ), max( lSW, lSE ) ) );
     /* ровный участок не трогаем — иначе фильтр мылит всё подряд */
-    if ( uFxaa < 0.5 || lMax - lMin < max( 0.0312, lMax * 0.125 ) ) {
+    if ( lMax - lMin < max( 0.0312, lMax * 0.125 ) ) {
       gl_FragColor = vec4( rgbM, 1.0 );
       return;
     }
@@ -890,11 +911,18 @@ const BRIGHT_FRAG = `
   }
 `;
 
+/* Размытие — единственный проход цепочки на mediump: взвешенное среднее не
+   выходит за самое яркое из входных значений, а они уже лежат в
+   полуплавающем буфере, то есть в пределах половинной точности. Координаты
+   выборки остаются highp: на mediump шаг в пиксель на 1080p теряется в
+   округлении. Остальное (HDR-сцена, ACES, перепроецирование глубины)
+   остаётся highp — там значения или матрицы на половинную точность не
+   рассчитаны. На тайловых мобильных GPU mediump вдвое дешевле по АЛУ. */
 const BLUR_FRAG = `
-  precision highp float;
-  varying vec2 vUv;
+  precision mediump float;
+  varying highp vec2 vUv;
   uniform sampler2D tSrc;
-  uniform vec2 uDir;
+  uniform highp vec2 uDir;
   void main() {
     /* пятиточечный гаусс: веса 6/4/1 из биномиальных коэффициентов */
     vec3 c = texture2D( tSrc, vUv ).rgb * 0.375;
@@ -1051,9 +1079,9 @@ export function setFxaa(renderer, on, filter = true) {
     vertexShader: VERT, fragmentShader: FXAA_FRAG,
     uniforms: {
       tScene: { value: null }, tGlow: { value: null }, tRays: { value: null },
-      uRes: { value: new THREE.Vector2(1, 1) },
+      uRes: { value: new THREE.Vector2(1, 1) }, uSrcRes: { value: new THREE.Vector2(1, 1) },
       uExposure: { value: 1 }, uGlow: { value: 0 }, uRays: { value: 0 },
-      uFxaa: { value: 1 }
+      uFxaa: { value: 1 }, uUp: { value: 0 }, uSharp: { value: 0 }
     }
   });
   const P = CONFIG.POST;
@@ -1112,8 +1140,9 @@ export function setSunScreen(camera, worldGroup) {
 
 function disposeFxaa() {
   for (const t of [fxRT, brRT, blRT, rayRT, ...dnRT, ...taaRT, ...smaaRT]) t?.dispose();
-  for (const mm of [dnMat, smartMat, emaMat, sharpMat, upMat]) mm?.dispose();
-  dnMat = smartMat = emaMat = sharpMat = upMat = null; dnRT = [];
+  for (const mm of [dnMat, smartMat, emaMat]) mm?.dispose();
+  dnMat = smartMat = emaMat = null; dnRT = [];
+  postKey = '';
   guideRT?.dispose(); guideRT = null;
   guideMat?.dispose(); guideMat = null;
   smaaPass?.dispose?.();
@@ -1126,14 +1155,73 @@ function disposeFxaa() {
   fxMat = brMat = blurMat = rayMat = fxQuad = fxScene = fxCam = null;
 }
 
+/* ═══════════════════════════════════════════════════════════════════════════
+   ДОЛЯ РАЗРЕШЕНИЯ СЦЕНЫ
+
+   Пока цепочка включена, канвас держит родную плотность экрана, а сцена (и
+   TAA) считается в буферах размером доля × канвас. Растягивает их финальный
+   проход — easu() и sharpen() внутри FXAA_FRAG. Так адаптация по времени
+   кадра действительно снимает нагрузку: прежде она меняла только плотность
+   канваса, а буферы цепочки оставались стартового размера — GPU считал
+   столько же пикселей, сколько и до просадки.
+
+   Без цепочки (прямой рендер) доля здесь всегда 1: там дешевле уменьшить сам
+   канвас и отдать растяжение композитору браузера (perf.ts).
+   ═══════════════════════════════════════════════════════════════════════════ */
+let sceneFrac = 1;
+/* Ниже растяжение не включаем: разница в доли процента — это округление
+   размеров, а не потерянное разрешение. */
+const UP_EPS = 0.999;
+/* Доля, при которой резкость при растяжении достигает CONFIG.POST.sharpen */
+const SHARPEN_FULL_AT = 0.65;
+/** Сила резкости для доли разрешения: чем сильнее растянуто, тем больше
+    высоких частот потеряно и тем сильнее их подчёркиваем. */
+export const sharpenFor = frac => frac < UP_EPS ? CONFIG.POST.sharpen * (1 - frac) / SHARPEN_FULL_AT : 0;
+
+/** Доля разрешения сцены для обычного кадра (perf.ts). Буферы меняются при
+    следующем resizePost(). */
+export function setSceneScale(frac) { sceneFrac = frac > 0 && frac < UP_EPS ? frac : 1; }
+
+/** Цепочка включена: кадр идёт через буферы, а не прямо в канвас */
+export const postChainOn = () => fxOn && !!fxMat;
+
+/** Размер буфера сцены [ш, в] или null, если цепочки нет (для счётчика) */
+export const postSceneSize = () => fxRT ? [fxRT.width, fxRT.height] : null;
+
+/* Полуплавающий буфер цвета нужен HDR-цепочке, но рисовать в него можно
+   только с EXT_color_buffer_float (или _half_float). Часть ТВ-WebView его не
+   даёт — тогда буфер полный чёрный, а не кадр. Там берём 8-битный: HDR выше
+   единицы обрежется и тёмное станет ступенчатее, зато картинка есть. */
+let hdrType = null;
+function hdrTypeFor(renderer) {
+  if (hdrType === null) {
+    const ext = renderer.extensions;
+    hdrType = ext && (ext.has('EXT_color_buffer_float') || ext.has('EXT_color_buffer_half_float'))
+      ? THREE.HalfFloatType : THREE.UnsignedByteType;
+  }
+  return hdrType;
+}
+
+/* Ключ текущей раскладки буферов: resizePost зовут на каждое изменение
+   настроек и плотности, а пересоздавать буферы нужно, только когда что-то
+   из этого действительно поменялось (пересоздание сбрасывает историю TAA). */
+let postKey = '';
+
 export function resizePost(renderer) {
   if (!fxOn || !fxMat) return;
   const s = new THREE.Vector2();
   renderer.getDrawingBufferSize(s);
-  const hw = Math.max(1, Math.round(s.x / CONFIG.POST.div));
-  const hh = Math.max(1, Math.round(s.y / CONFIG.POST.div));
+  /* буфер сцены — доля канваса; канвас — выход финального прохода */
+  const sw = Math.max(1, Math.round(s.x * sceneFrac));
+  const sh = Math.max(1, Math.round(s.y * sceneFrac));
+  const key = [s.x, s.y, sw, sh, glowOn, raysOn, taaOn, smaaOn, samples].join();
+  if (key === postKey && fxRT) return;
+  postKey = key;
+  const type = hdrTypeFor(renderer);
+  const hw = Math.max(1, Math.round(sw / CONFIG.POST.div));
+  const hh = Math.max(1, Math.round(sh / CONFIG.POST.div));
   const half = () => new THREE.WebGLRenderTarget(hw, hh, {
-    type: THREE.HalfFloatType, depthBuffer: false,
+    type, depthBuffer: false,
     minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter
   });
   for (const t of [brRT, blRT, rayRT]) t?.dispose();
@@ -1148,19 +1236,23 @@ export function resizePost(renderer) {
   }
   fxMat.uniforms.tGlow.value = brRT ? brRT.texture : null;
   fxMat.uniforms.tRays.value = rayRT ? rayRT.texture : null;
+  /* глубина буфера не освобождается вместе с ним: при частой смене
+     плотности (адаптация) она утекала бы на каждом шаге */
+  fxRT?.depthTexture?.dispose();
   fxRT?.dispose();
   /* MSAA берётся отсюда: у канваса он задаётся при создании рендерера и на
      лету не выключается, а «выкл» обязан выключать всё. TAA перепроецирует
      историю и требует глубину; с многосэмпловым буфером глубина доступна не
      везде, но TAA и MSAA в одном режиме и не встречаются. */
-  const depth = taaOn ? new THREE.DepthTexture(s.x, s.y) : null;
+  const depth = taaOn ? new THREE.DepthTexture(sw, sh) : null;
   if (depth) { depth.format = THREE.DepthFormat; depth.type = THREE.UnsignedIntType; }
-  fxRT = new THREE.WebGLRenderTarget(s.x, s.y, {
-    type: THREE.HalfFloatType, depthBuffer: true,
+  fxRT = new THREE.WebGLRenderTarget(sw, sh, {
+    type, depthBuffer: true,
     samples: taaOn ? 0 : samples,
     depthTexture: depth || undefined,
     minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter
   });
+  /* uRes — выход финального прохода (канвас или вход SMAA того же размера) */
   fxMat.uniforms.uRes.value.set(s.x, s.y);
 
   /* SMAA готовым проходом. Ему нужен буфер входа: он читает из readBuffer и
@@ -1185,8 +1277,9 @@ export function resizePost(renderer) {
   for (const t of taaRT) t?.dispose();
   taaRT = [];
   if (taaOn) {
-    taaRT = [0, 1].map(() => new THREE.WebGLRenderTarget(s.x, s.y, {
-      type: THREE.HalfFloatType, depthBuffer: false,
+    /* история — в размере сцены: TAA идёт до растяжения, как в FSR */
+    taaRT = [0, 1].map(() => new THREE.WebGLRenderTarget(sw, sh, {
+      type, depthBuffer: false,
       minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter
     }));
     taaMat = taaMat || new THREE.ShaderMaterial({
@@ -1199,12 +1292,13 @@ export function resizePost(renderer) {
       }
     });
     taaMat.uniforms.tDepth.value = fxRT.depthTexture;
-    taaMat.uniforms.uRes.value.set(s.x, s.y);
-    taaHas = 0;
+    taaMat.uniforms.uRes.value.set(sw, sh);
   }
+  /* новые буферы — история прежнего размера с ними не совпадает */
+  taaHas = 0;
 }
 
-let dnMat = null, smartMat = null, emaMat = null, sharpMat = null, upMat = null;
+let dnMat = null, smartMat = null, emaMat = null;
 let upFrom = 0;
 let sharpOn = 0;
 let dnRan = 0;   // сколько проходов очистки отработало в последнем кадре
@@ -1223,11 +1317,17 @@ export function setDenoise(on) { dnOn = !!on; emaHas = false; emaIdx = 0; }
 /** Способ очистки: у каждого своя цена и своя слабость */
 export function setDenoiseMode(mode) { dnMode = mode || 'cross'; emaHas = false; emaIdx = 0; }
 
-/** Сила резкости при растяжении. Ноль — растягивать как есть. */
+/** Сила резкости при растяжении. Ноль — растягивать как есть.
+
+    composite() сам видит, во сколько раз растягивает: он сравнивает размер
+    входной текстуры с выходом и берёт силу из sharpenFor(). Эти два
+    значения — запасной ответ для входа неизвестного размера (у текстуры нет
+    image); их по-прежнему задаёт доля трассировки пути (settings.ts). */
 export function setSharpen(k) { sharpOn = k > 0 ? k : 0; }
 
-/** Исходное разрешение, с которого растягиваем. Ноль — не растягиваем. */
-export function setUpscaleFrom(scale) { upFrom = scale > 0 && scale < 0.999 ? scale : 0; }
+/** Исходное разрешение, с которого растягиваем. Ноль — не растягиваем.
+    Запасное значение: см. setSharpen. */
+export function setUpscaleFrom(scale) { upFrom = scale > 0 && scale < UP_EPS ? scale : 0; }
 
 let guideRT = null, guideMat = null;
 
@@ -1242,7 +1342,7 @@ export function renderGuide(renderer, scene, camera) {
   if (!guideRT || guideRT.width !== s.x || guideRT.height !== s.y) {
     guideRT?.dispose();
     guideRT = new THREE.WebGLRenderTarget(s.x, s.y, {
-      type: THREE.HalfFloatType, depthBuffer: true,
+      type: hdrTypeFor(renderer), depthBuffer: true,
       minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter
     });
   }
@@ -1304,7 +1404,10 @@ export function renderFrame(renderer, scene, camera, worldRotZ = 0) {
      смещённые кадры — и картинка мелко трясётся. */
   if (taaOn && taaRT.length) {
     cleanVP.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
-    const w = renderer.domElement.width, h = renderer.domElement.height;
+    /* Дрожание — в пикселях БУФЕРА СЦЕНЫ: при доле разрешения он меньше
+       канваса, и смещение по размеру канваса было бы меньше пикселя сцены —
+       подпиксельные выборки собирались бы не со всего пикселя. */
+    const w = fxRT.width, h = fxRT.height;
     taaFrame = (taaFrame + 1) % 8;
     camera.setViewOffset(w, h,
       halton(taaFrame + 1, 2) - 0.5, halton(taaFrame + 1, 3) - 0.5, w, h);
@@ -1412,31 +1515,28 @@ export function composite(renderer, srcTexture, exposure) {
       step *= 2;
     }
   }
-  /* Масштабирование идёт перед резкостью: сперва растянуть с сохранением
-     кромок, потом подчеркнуть то, что осталось. */
-  if (upFrom > 0 && upMat && dnRT.length) {
-    const to = src === dnRT[0].texture ? dnRT[1] : dnRT[0];
-    upMat.uniforms.tSrc.value = src;
-    upMat.uniforms.uSrcRes.value.set(
-      Math.max(1, Math.round(to.width * upFrom)),
-      Math.max(1, Math.round(to.height * upFrom)));
-    pass(upMat, to);
-    src = to.texture;
-  }
-
-  /* Резкость идёт последней среди буферных проходов: подчёркивать надо уже
-     очищенную картинку, иначе поднимется и зерно. */
-  if (sharpOn > 0 && sharpMat && dnRT.length) {
-    /* Пишем в тот буфер, из которого НЕ читаем. Сравнение буфера с текстурой
-       всегда ложно, и проход мог читать и писать одно и то же. */
-    const to = src === dnRT[0].texture ? dnRT[1] : dnRT[0];
-    sharpMat.uniforms.tSrc.value = src;
-    sharpMat.uniforms.uRes.value.set(to.width, to.height);
-    sharpMat.uniforms.uAmount.value = sharpOn;
-    pass(sharpMat, to);
-    src = to.texture;
-  }
   fxMat.uniforms.tScene.value = src;
+
+  /* Растяжение и резкость — в финальном проходе (easu/sharpen в FXAA_FRAG),
+     после очистки: подчёркивать надо уже очищенную картинку, иначе
+     поднимется и зерно. Во сколько раз растягивать, видно по самой
+     текстуре: обычный кадр в доле разрешения, путь в своей доле, накопление
+     экранной трассировки в полном размере — один и тот же композит. */
+  const out = fxMat.uniforms.uRes.value;
+  const img = src && src.image;
+  let ratio = 1, amount = 0;
+  if (img && img.width > 0 && img.height > 0) {
+    ratio = Math.min(img.width / out.x, img.height / out.y);
+    fxMat.uniforms.uSrcRes.value.set(img.width, img.height);
+    amount = sharpenFor(ratio);
+  } else if (upFrom > 0) {
+    /* размер входа неизвестен — верим доле, которую сообщили */
+    ratio = upFrom;
+    fxMat.uniforms.uSrcRes.value.set(Math.max(1, Math.round(out.x * upFrom)), Math.max(1, Math.round(out.y * upFrom)));
+    amount = sharpOn;
+  }
+  fxMat.uniforms.uUp.value = ratio < UP_EPS ? 1 : 0;
+  fxMat.uniforms.uSharp.value = amount;
 
   if ((glowOn || raysOn) && blRT) {
     /* яркая выборка — общая для свечения и лучей */

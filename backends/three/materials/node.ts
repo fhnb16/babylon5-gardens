@@ -30,6 +30,17 @@ import { fogFadeOpacity } from '../tsl/fogfade.ts';
 import type { TNode } from '../tsl/kernelBridge.ts';
 import { displayOutputNode, type DisplayOutputUniforms } from '../tsl/displayOutput.ts';
 
+/* This module is the whole node-material path of adapt/sceneGraph.ts, which
+   never imports it statically (that would put WebGPURenderer's node system in
+   the entry chunk of the classic app): the caller loads it with
+   materials/load.ts loadNodeMaterials() and hands it over as
+   ThreeWorldOptions.nodeMaterials. Hence the re-exports. */
+export { uniform } from 'three/tsl';
+export { createHullNodeUniforms } from '../tsl/hull.ts';
+export { createWindNodeUniforms } from '../tsl/wind.ts';
+export { createSpriteBillboard } from '../tsl/billboards.ts';
+export { pulled } from '../tsl/kernelBridge.ts';
+
 export interface NodeMaterialContext {
   /** texture for an image id (placeholder until pixels arrive), null if unknown */
   texture(id: string | undefined): Texture | null;

@@ -20,13 +20,15 @@ import { describe, expect, test } from 'vitest';
 import * as THREE from 'three/webgpu';
 import { buildScene, defaultParams } from '../../../core/scene/build.ts';
 import { createThreeWorld, type ThreeWorld } from '../adapt/sceneGraph.ts';
+import * as nodeMaterials from '../materials/node.ts';
 import { setHullNodes, type NodeMaterialContext } from '../materials/node.ts';
+import { loadNodeMaterials } from '../materials/load.ts';
 
 const stubRenderer = { isWebGPURenderer: true, getMaxAnisotropy: () => 16 };
 
 function makeWorld(mirror = 0): ThreeWorld {
   const scene = buildScene(defaultParams('HIGH'));
-  return createThreeWorld(scene, stubRenderer, { textures: 'none', collider: false, materials: 'node', mirror });
+  return createThreeWorld(scene, stubRenderer, { textures: 'none', collider: false, materials: 'node', mirror, nodeMaterials });
 }
 
 type Builder = { material: unknown; camera: unknown; scene: unknown; fragmentShader: string; vertexShader: string; build(): void };
@@ -181,7 +183,7 @@ describe('node materials (no GPU)', () => {
   test("'display' output mode: every material compiles with its outputNode (WGSL, GLSL)", () => {
     const scene2 = buildScene(defaultParams('HIGH'));
     const w = createThreeWorld(scene2, stubRenderer, {
-      textures: 'none', collider: false, materials: 'node', output: { mode: 'display', exposure: 1.22 }
+      textures: 'none', collider: false, materials: 'node', output: { mode: 'display', exposure: 1.22 }, nodeMaterials
     });
     for (const [id, o] of objectsByMaterial(w)) {
       const m = w.materials.get(id) as THREE.MeshBasicNodeMaterial;
@@ -205,5 +207,27 @@ describe('node materials (no GPU)', () => {
     expect(mat.userData.b5Mirror).toBe(true);
     expect(mat.emissiveNode).not.toBe(n0);
     w.dispose();
+  });
+
+  test('render option mirror: false never compiles the node mirror branch', () => {
+    const scene2 = buildScene(defaultParams('LOW'));
+    const w = createThreeWorld(scene2, stubRenderer, {
+      textures: 'none', collider: false, materials: 'node', mirror: 1, nodeMaterials,
+      render: { lights: 1, ripple: false, mirror: false, spars: false, crownsOpaque: true, grassNear: true }
+    });
+    const mat = w.materials.get('w.hull') as THREE.MeshStandardNodeMaterial;
+    expect(mat.userData.b5Mirror).toBe(false);
+    w.update(0, new THREE.PerspectiveCamera(62, 16 / 9, 0.2, 1000));
+    expect(mat.userData.b5Mirror).toBe(false);
+    w.dispose();
+  });
+
+  test('lazy loading: the node flavour needs opts.nodeMaterials; loadNodeMaterials() is the module', async () => {
+    const scene2 = buildScene(defaultParams('LOW'));
+    expect(() => createThreeWorld(scene2, stubRenderer, { textures: 'none', collider: false, materials: 'node' }))
+      .toThrow(/nodeMaterials/);
+    const mod = await loadNodeMaterials();
+    expect(mod.createNodeMaterial).toBe(nodeMaterials.createNodeMaterial);
+    expect(await loadNodeMaterials()).toBe(mod);
   });
 });

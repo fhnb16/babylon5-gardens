@@ -1,7 +1,9 @@
 import { $, stage } from './dom.ts';
-import { app, renderer, camera } from './state.ts';
+import { app, renderer, camera, cappedGreen } from './state.ts';
 import { prefs, applyStoredWorld } from './prefs.ts';
-import { probeWebGL, boot, bootRenderer } from './boot.ts';
+import { boot, bootRenderer } from './boot.ts';
+import { classifyGpu, pickProfile, probeGpu, tierPrefKey, type GpuTier } from './gpu-tier.ts';
+import { showPoster } from './poster.ts';
 import { fly } from './flight.ts';
 import { tour } from './tour.ts';
 import { stopTracing, markPhotoButtons } from './photo-mode.ts';
@@ -64,10 +66,34 @@ if (import.meta.env.PROD && !window.GardensAndroid && 'serviceWorker' in navigat
 }
 
 app.tv = parseTvMode(location.search, prefs.get('tvMode', false));
-applyStoredWorld(app);
+
+/* Класс GPU и профиль ТВ решаются до всего остального: от профиля зависят
+   мир (пресет, густота зелени) и MSAA канваса, а его задают при создании. */
+const gpu = probeGpu();
+app.gpu = gpu.renderer;
+{
+  const byName = classifyGpu(gpu.renderer) ?? (app.tv ? 0 : 2);
+  /* класс, повышенный адаптацией по замеру на этом же GPU (perf.ts) */
+  const promoted = gpu.renderer ? prefs.get(tierPrefKey(gpu.renderer), -1) : -1;
+  app.tier = Math.max(byName, promoted) as GpuTier;
+}
+app.profile = pickProfile({ search: location.search, tv: app.tv, tier: app.tier });
+applyStoredWorld(app, cappedGreen);
+performance.mark('b5:start');
+/* прошлый кадр под заставкой загрузки: холодный старт заставки ТВ не чёрный */
+showPoster();
 
 async function start() {
-  probeWebGL();
+  if (!gpu.webgl2) {
+    /* three r187 требует WebGL2 (GLES 3). Mali-400/450 и прочие GLES2-чипы
+       (Mi Box S первого поколения) его не дают — честно говорим об этом. */
+    $('loader')?.classList.add('done');
+    $('fatal').classList.add('show');
+    $('fatal').firstElementChild.innerHTML =
+      '<b>Устройство не поддерживается</b><br>Нужен WebGL 2 (OpenGL ES 3.0). '
+      + 'Этот графический процессор его не поддерживает.';
+    return;
+  }
   await bootRenderer();
   /* мир догружается асинхронно (текстуры в workers); цикл ждёт его сам */
   boot().catch(err => {
@@ -122,6 +148,7 @@ async function start() {
       tv: app.tv, flying: fly.on, flights: app.flights, view: app.view,
       tour: tour.on, phaseTo: app.phaseTo, autoCycle: app.autoCycle, held: app.held,
       tourHold: app.tourHold, overlay: isOverlayOpen(),
+      tier: app.tier, profile: app.profile, gpu: app.gpu,
       camera: camera.position.toArray()
     }),
     dispatch

@@ -30,7 +30,18 @@ object Updates {
     private fun supported(c: Context) = c.packageName == RELEASE_PACKAGE
     private fun prefs(c: Context) = c.getSharedPreferences("releases", Context.MODE_PRIVATE)
     private fun apk(c: Context) = File(c.cacheDir, ASSET)
-    private fun installed(c: Context) = c.packageManager.getPackageInfo(c.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+    // GET_SIGNING_CERTIFICATES / signingInfo / longVersionCode appeared in API 28; minSdk is 26.
+    @Suppress("DEPRECATION")
+    private val SIGNING =
+        if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+    @Suppress("DEPRECATION")
+    private fun codeOf(info: PackageInfo): Long =
+        if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
+    @Suppress("DEPRECATION")
+    private fun signers(info: PackageInfo): Set<String> =
+        (if (Build.VERSION.SDK_INT >= 28) info.signingInfo?.apkContentsSigners else info.signatures)
+            ?.map { it.toCharsString() }?.toSet().orEmpty()
+    private fun installed(c: Context) = c.packageManager.getPackageInfo(c.packageName, SIGNING)
 
     fun schedule(c: Context) {
         val scheduler = c.getSystemService(JobScheduler::class.java)
@@ -84,12 +95,11 @@ object Updates {
         val actual = hash.digest().joinToString("") { "%02x".format(it) }
         require(digest == "sha256:$actual") { "Контрольная сумма APK не совпала" }
         val current = installed(c)
-        val incoming = c.packageManager.getPackageArchiveInfo(file.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
+        val incoming = c.packageManager.getPackageArchiveInfo(file.absolutePath, SIGNING)
             ?: error("Android не распознал APK")
-        fun signers(info: PackageInfo) = info.signingInfo?.apkContentsSigners?.map { it.toCharsString() }?.toSet().orEmpty()
         val expected = signers(current)
-        require(incoming.packageName == c.packageName && incoming.longVersionCode == code &&
-            code > current.longVersionCode && expected.isNotEmpty() && signers(incoming) == expected) {
+        require(incoming.packageName == c.packageName && codeOf(incoming) == code &&
+            code > codeOf(current) && expected.isNotEmpty() && signers(incoming) == expected) {
             "Версия, пакет или сертификат обновления не совпали"
         }
     }
@@ -106,7 +116,7 @@ object Updates {
             try {
                 val target = apk(c)
                 val saved = p.getLong("version", 0)
-                val current = installed(c).longVersionCode
+                val current = codeOf(installed(c))
                 if (saved > current) {
                     try {
                         verify(c, target, p.getString("digest", "").orEmpty(), saved)

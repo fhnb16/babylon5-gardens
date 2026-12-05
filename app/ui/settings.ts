@@ -1,10 +1,11 @@
 import { CONFIG } from '../cfg.ts';
 import { $ } from '../dom.ts';
-import { app, renderer, camera, world } from '../state.ts';
+import { app, renderer, camera, world, tvProfile, cappedGreen } from '../state.ts';
 import { prefs } from '../prefs.ts';
 import { rebuild, setWind } from '../scene.ts';
 import { applyDpr, resetDpr, resize } from '../perf.ts';
 import { TAU } from '../../core/math/scalar.ts';
+import { cycleValue } from '../tv-mode.ts';
 import { ctl, syncFromCamera } from '../../js/controls.js';
 import { setVolume } from '../../js/audio.js';
 import { setPathScale, setPathExposure, setPathSun, setNoiseTarget, samplesNeeded } from '../path-session.ts';
@@ -24,6 +25,29 @@ const setPostMode = setPost as (r: unknown, o: { mode: unknown; glow: boolean; r
    Каждая настройка: значение из prefs → первая покраска → обработчик,
    который меняет состояние, сохраняет его и перекрашивает строку.
    ═══════════════════════════════════════════════════════════════════════════ */
+
+/* ── Производительность: пути для действий и ТВ-меню ──
+   Отдельной логики нет: функции нажимают на те же элементы шторки, что и
+   человек, поэтому prefs, applyDpr/applyAA и подписи обновляются одним и тем
+   же обработчиком. В ТВ-режиме шторка скрыта (display:none), но жива. */
+
+/** Следующее (d > 0) или предыдущее значение масштаба рендера: авто → … */
+export function stepRenderScale(d = 1) {
+  const sel = $('sFsr') as HTMLSelectElement | null;
+  if (!sel) return;
+  sel.value = cycleValue([...sel.options].map(o => o.value), sel.value, d < 0 ? -1 : 1);
+  sel.dispatchEvent(new Event('change'));
+}
+/** Подпись текущего масштаба рендера («АВТО — по нагрузке», «БАЛАНС · 67%», …) */
+export function renderScaleText(): string {
+  const sel = $('sFsr') as HTMLSelectElement | null;
+  return sel?.options[sel.selectedIndex]?.textContent ?? '';
+}
+/** Сглаживание вкл/выкл — клик по переключателю шторки (он же применяет и сохраняет) */
+export function toggleAntiAliasing() { $('sAAon')?.click(); }
+export const antiAliasingOn = (): boolean => !!$('sAAon')?.classList.contains('on');
+/** Счётчик кадров вкл/выкл — клик по переключателю шторки */
+export function toggleFpsCounter() { $('sFps')?.click(); }
 /** Пересборка мира из настроек: асинхронная, ошибка — на экран */
 function reworld() {
   rebuild().catch(err => { console.error(err); $('fatal').classList.add('show'); });
@@ -181,8 +205,11 @@ export function initSettings() {
     let on = prefs.get('mirror', 1) ? 1 : 0;
     const paint = () => {
       swMirror.classList.toggle('on', !!on);
-      app.mirrorOn = on;
-      if (world) world.mirror = on;
+      /* профиль ТВ с mirror: 0 зеркало запрещает: две пересечки с цилиндром и
+         зависимая выборка на каждый пиксель воды — дорого для ТВ-чипа */
+      const p = tvProfile();
+      app.mirrorOn = p && !p.mirror ? 0 : on;
+      if (world) world.mirror = app.mirrorOn;
     };
     swMirror.onclick = () => { on = on ? 0 : 1; prefs.set('mirror', on); paint(); };
     paint();
@@ -270,7 +297,10 @@ export function initSettings() {
   fill(sFilter, CONFIG.AA_FILTER, 'id');
   fill(sScale, CONFIG.AA_SCALE, 'v');
 
-  let aaOn = prefs.get('aaOn', true);
+  /* С профилем ТВ сглаживание по умолчанию — MSAA самого канваса (он создан
+     с ним, boot.ts): прямой рендер без буферов постобработки. Цепочка с
+     полуплавающими буферами съедает пропускную способность ТВ-чипа. */
+  let aaOn = prefs.get('aaOn', !tvProfile());
   sMsaa.value = String(prefs.get('aaMsaa', 0));
   sFilter.value = prefs.get('aaFilter', 'taa');
   sScale.value = String(prefs.get('aaScale', 1));
@@ -348,7 +378,7 @@ export function initSettings() {
   sGreen.value = String(prefs.get('green', 2));
   sGreen.onchange = () => {
     prefs.set('green', +sGreen.value);
-    CONFIG.GREEN_K = CONFIG.GREEN[+sGreen.value];
+    CONFIG.GREEN_K = cappedGreen(CONFIG.GREEN[+sGreen.value]);
     $('sGreenV').textContent = (CONFIG.GREEN_K * 100) + '%';
     reworld();
   };
@@ -447,7 +477,8 @@ export function initSettings() {
     swCycle.classList.toggle('on', app.autoCycle);
     prefs.set('cycle', app.autoCycle);
   };
-  app.showFps = prefs.get('fps', false);
+  /* ?perf в адресе включает счётчик и в ТВ-режиме — для замеров на устройстве */
+  app.showFps = prefs.get('fps', false) || new URLSearchParams(location.search).has('perf');
   swFps.classList.toggle('on', app.showFps);
   $('fps').classList.toggle('show', app.showFps);
   swFps.onclick = () => {

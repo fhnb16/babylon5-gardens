@@ -21,11 +21,30 @@
    WebGPURenderer and *NodeMaterial only in 'three/webgpu'. assertSingleThree()
    checks that at runtime (a bundler that duplicated three.core would break
    instanceof checks and the shared adapter).
+
+   Bundle: 'three/webgpu' (WebGPURenderer, node materials — several hundred
+   KB) and pathtracer/device.ts are imported DYNAMICALLY, only for 'webgpu' /
+   'webgl2'. The default classic renderer never loads them, so they stay out
+   of the entry chunk (Android TV cold-boots the page on every screensaver
+   start). Types are imported with `import type` (erased).
    ═══════════════════════════════════════════════════════════════════════════ */
 
 import * as THREE from 'three';
-import * as WEBGPU from 'three/webgpu';
-import { createDevice, describeDevice, type PtDevice } from '../../pathtracer/device.ts';
+import type * as WEBGPU from 'three/webgpu';
+import type { PtDevice } from '../../pathtracer/device.ts';
+
+type WebGpuModule = typeof import('three/webgpu');
+let webgpuModule: WebGpuModule | null = null;
+
+/** Load 'three/webgpu' once (lazy chunk) and check that it shares three.core with 'three'. */
+export async function loadThreeWebGPU(): Promise<WebGpuModule> {
+  if (!webgpuModule) {
+    const m = await import('three/webgpu');
+    assertSingleThree(m);
+    webgpuModule = m;
+  }
+  return webgpuModule;
+}
 
 export type RendererMode = 'webgpu' | 'webgl2' | 'classic';
 export const RENDERER_MODES: readonly RendererMode[] = ['webgpu', 'webgl2', 'classic'];
@@ -76,10 +95,16 @@ export interface CreateRendererOptions {
   ownDevice?: boolean;
 }
 
-/** Throws if 'three' and 'three/webgpu' resolved to different three.core instances. */
-export function assertSingleThree(): void {
-  const same = THREE.Object3D === WEBGPU.Object3D && THREE.Mesh === WEBGPU.Mesh &&
-    THREE.BufferGeometry === WEBGPU.BufferGeometry && THREE.Texture === WEBGPU.Texture;
+/**
+ * Throws if 'three' and 'three/webgpu' resolved to different three.core
+ * instances. `webgpu` defaults to the module loadThreeWebGPU() loaded; if
+ * 'three/webgpu' has not been loaded yet there is nothing to compare (and
+ * nothing that could be duplicated), so the check passes.
+ */
+export function assertSingleThree(webgpu: Pick<WebGpuModule, 'Object3D' | 'Mesh' | 'BufferGeometry' | 'Texture'> | null = webgpuModule): void {
+  if (!webgpu) return;
+  const same = THREE.Object3D === webgpu.Object3D && THREE.Mesh === webgpu.Mesh &&
+    THREE.BufferGeometry === webgpu.BufferGeometry && THREE.Texture === webgpu.Texture;
   if (!same) throw new Error('three: "three" and "three/webgpu" load different three.core instances');
 }
 
@@ -107,6 +132,8 @@ export async function createRenderer(o: CreateRendererOptions): Promise<B5Render
     };
   }
 
+  const W = await loadThreeWebGPU();
+  const { createDevice, describeDevice } = await import('../../pathtracer/device.ts');
   let device: PtDevice | null = null;
   let fallback = '';
   const wantGpu = o.mode === 'webgpu';
@@ -118,7 +145,7 @@ export async function createRenderer(o: CreateRendererOptions): Promise<B5Render
     }
   }
   const samples = o.antialias ? 4 : 0;
-  const r = new WEBGPU.WebGPURenderer({
+  const r = new W.WebGPURenderer({
     canvas: o.canvas, antialias: !!o.antialias, samples, powerPreference, stencil: false,
     forceWebGL: !wantGpu,
     ...(device ? { device: device.device } : {})

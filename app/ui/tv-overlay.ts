@@ -7,6 +7,7 @@ import { PHASE_NAMES } from './hud.ts';
 import { overlayKey, moveFocus, cycleValue } from '../tv-mode.ts';
 import { dispatch } from '../input/actions.ts';
 import { audio } from '../../js/audio.js';
+import { renderScaleText, antiAliasingOn } from './settings.ts';
 
 /* ═══════════════════════════════════════════════════════════════════════════
    ЭКРАННОЕ МЕНЮ ТВ-РЕЖИМА
@@ -18,9 +19,12 @@ import { audio } from '../../js/audio.js';
 
    Значения меняются теми же путями, что и в обычном интерфейсе: сезон и
    качество — через их же <select> в шторке настроек, зерно — её кнопкой,
-   фаза и звук — действиями. Отдельной логики настроек здесь нет.
+   фаза, звук и «Производительность» (масштаб рендера, сглаживание, счётчик
+   кадров) — действиями. Отдельной логики настроек здесь нет.
    ═══════════════════════════════════════════════════════════════════════════ */
 interface Item {
+  /** заголовок группы над пунктом (не фокусируется) */
+  group?: string;
   label: string;
   value(): string;
   change(d: number): void;
@@ -53,7 +57,14 @@ const ITEMS: Item[] = [
   { label: 'Сезон', value: () => selectText('sSeason'), change: d => stepSelect('sSeason', d) },
   { label: 'Качество', value: () => selectText('sQual'), change: d => stepSelect('sQual', d) },
   { label: 'Новое зерно мира', value: () => String(CONFIG.SEED),
-    change: () => $('sSeedRnd').click() }
+    change: () => $('sSeedRnd').click() },
+  /* Производительность: тот же путь, что у шторки настроек, но через действия
+     (правило ввода: каждая команда — действие). Масштаб берёт направление из
+     стрелок: ← предыдущее значение, → и OK следующее. */
+  { group: 'Производительность', label: 'Масштаб рендера', value: renderScaleText,
+    change: d => dispatch('cycleRenderScale', d < 0 ? -1 : 1) },
+  { label: 'Сглаживание', value: () => onOff(antiAliasingOn()), change: () => dispatch('toggleAA') },
+  { label: 'Счётчик кадров (FPS)', value: () => onOff(app.showFps), change: () => dispatch('toggleFps') }
 ];
 
 let root: HTMLElement | null = null;
@@ -82,6 +93,13 @@ export function initTvOverlay() {
       if (e.detail === 0) return;
       setFocus(i); change(+1);
     });
+    if (it.group) {
+      const h = document.createElement('div');
+      h.className = 'tvgrp';
+      h.setAttribute('role', 'presentation');
+      h.textContent = it.group;
+      list.appendChild(h);
+    }
     list.appendChild(b);
     return b;
   });

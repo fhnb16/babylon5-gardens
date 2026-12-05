@@ -304,7 +304,12 @@ export const CONFIG = {
   /* ТВ-режим (?mode=tv): оверлей закрывается сам через overlayIdleMs
      бездействия; OK, удержанный longPressMs, открывает оверлей вместо
      тура; tourHolds — выбор «скорости тура» в оверлее, секунд на точку. */
-  TV: { overlayIdleMs: 8000, longPressMs: 600, tourHolds: [4, 6.5, 10, 16] },
+  /* posterFirstSec / posterEverySec / posterQuality — постер заставки
+     (app/poster.ts): первый снимок кадра через 20 с после старта, дальше раз в
+     три минуты, JPEG 0.7. Его показывают под заставкой загрузки при следующем
+     холодном старте — вместо чёрного экрана. */
+  TV: { overlayIdleMs: 8000, longPressMs: 600, tourHolds: [4, 6.5, 10, 16],
+    posterFirstSec: 20, posterEverySec: 180, posterQuality: 0.7 },
   /* Геймпад: мёртвая зона стиков и скорость обзора правым стиком,
      рад/с при полном отклонении. */
   GAMEPAD: { dead: 0.18, lookRate: 2.4 },
@@ -370,6 +375,41 @@ export const CONFIG = {
        геометрии, всё остальное вместе весит вчетверо меньше. */
     ULTRAM: { count: 0, foliage: 1, trees: 0.85, hullTex: 2048, mask: 2048, aniso: 8,  dpr: 3, footprint: true,  normals: 1024, lights: 3, mirror: 1, chunks: 4, rings: 64 },
     ULTRA:  { count: 0, foliage: 2, trees: 1.3,  hullTex: 2048, mask: 2048, aniso: 16, dpr: 4, footprint: true,  normals: 2048, lights: 5, mirror: 1, chunks: 8, rings: 128 }
+  },
+
+  /* Профили рендера для телевизора. Мир у них общий с пресетом world (golden
+     snapshots те же), меняется только то, как его рисовать. ТВ-чипы упираются
+     в пропускную способность памяти, а не в треугольники: поэтому здесь нет
+     постобработки (прямой рендер в канвас с MSAA — на тайловых GPU он почти
+     бесплатен), меньше осевых источников и дешевле вариант шейдера корпуса.
+       world     — пресет мира (ключ QUALITY);
+       msaa      — сэмплы MSAA канваса (задаются при создании рендерера);
+       lights    — сколько осевых источников оставить (яркость компенсируется);
+       greenMax  — потолок густоты зелени (множитель CONFIG.GREEN);
+       mirror    — 0 запрещает зеркало воды, 1 оставляет выбор человеку;
+       ripple    — рябь воды в шейдере корпуса;
+       spars     — аналитические тени ферм в шейдере корпуса;
+       crownsOpaque — дальние кроны без alpha-test (discard ломает HSR/FPK);
+       grassNear — пучки травы и пятна под деревьями только в ближнем LOD;
+       scaleStart / scaleMax — масштаб рендера к CSS-пикселю на старте и потолок
+         (на ТВ devicePixelRatio обычно 2: 1 = 960×540, 2 = родные 1080p). */
+  TV_PROFILE: {
+    TV0: { world: 'LOW', msaa: 4, lights: 1, greenMax: 1,   mirror: 0, ripple: false, spars: true, crownsOpaque: true,  grassNear: true,  scaleStart: 1,   scaleMax: 1.5 },
+    TV1: { world: 'LOW', msaa: 4, lights: 3, greenMax: 1.5, mirror: 1, ripple: true,  spars: true, crownsOpaque: false, grassNear: true,  scaleStart: 2,   scaleMax: 2 }
+  },
+
+  /* Классы GPU по строке UNMASKED_RENDERER_WEBGL. tier 0 — слабые ТВ-приставки
+     и бюджетные телефоны, tier 1 — средний мобильный класс, tier 2 — всё
+     остальное (десктоп). Неизвестный мобильный GPU стартует как tier 0, а
+     адаптация повышает его, если кадр стабильно укладывается в бюджет
+     (promoteSec секунд на потолке масштаба без просадок). */
+  GPU_TIER: {
+    tier0: ['Mali-4\\d\\d', 'Mali-T\\d+', 'Mali-G31', 'Mali-G51', 'Mali-G52', 'PowerVR Rogue GE\\d+', 'PowerVR Rogue GM\\d+',
+      'PowerVR Rogue GX6\\d+', 'Adreno \\(TM\\) [1-5]\\d\\d', 'VideoCore'],
+    tier1: ['Mali-G5[7-9]', 'Mali-G6\\d', 'Mali-G7\\d', 'Mali-G[1-9]\\d\\d', 'Immortalis', 'Adreno \\(TM\\) [6-9]\\d\\d',
+      'PowerVR B-Series', 'PowerVR BXM', 'PowerVR D-Series', 'Xclipse'],
+    mobileHint: ['Mali', 'Adreno', 'PowerVR', 'VideoCore', 'Immortalis', 'Xclipse'],
+    promoteSec: 60
   },
 
   /* Трассировка в фото-режиме. rays — лучей на пиксель за кадр,
@@ -604,7 +644,11 @@ export const CONFIG = {
      пиксель усредняет scale² отсчётов. ×2 по стороне — это 4K из 1080p. */
   SHOT: { scale: 2, max: 4 },
   SSAA_MAX: 2.5,
-  ADAPT: { window: 2, down: 45, up: 55, upHold: 5 },
+  /* down/up — пороги в fps для экрана 60 Гц. Сама адаптация берёт их долей
+     от измеренной частоты экрана (downK/upK): на 50-герцовом ТВ 55 fps
+     недостижимы, и разрешение после просадки не возвращалось бы никогда.
+     hzProbe — сколько кадров мерить частоту на старте. */
+  ADAPT: { window: 2, down: 45, up: 55, upHold: 5, downK: 0.75, upK: 0.92, hzProbe: 40 },
 
   DEBUG_UV_MARKER: false
 };

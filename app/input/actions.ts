@@ -27,6 +27,9 @@ export const ACTIONS = [
   'photo', 'exitPhoto', 'shot', 'trace', 'pathTrace', 'denoisePause', 'traceDebug',
   /* misc */
   'fullscreen', 'toggleSound', 'speedUp', 'speedDown', 'toggleSpeed',
+  /* performance (same apply path as the settings sheet): render scale (arg < 0 =
+     previous value), anti-aliasing on/off, FPS counter on/off */
+  'cycleRenderScale', 'toggleAA', 'toggleFps',
   /* tap during a flight: cancel it (and the tour, and screen-space tracing) */
   'cancel'
 ] as const;
@@ -46,7 +49,9 @@ export const ACTION_LABELS: Readonly<Record<Action, string>> = {
   trace: 'экранные лучи', pathTrace: 'трассировка пути', denoisePause: 'пауза и очистка',
   traceDebug: 'показать вклад лучей',
   fullscreen: 'во весь экран', toggleSound: 'звук', speedUp: 'быстрее', speedDown: 'медленнее',
-  toggleSpeed: 'черепаха / кролик', cancel: 'отмена перелёта'
+  toggleSpeed: 'черепаха / кролик', cancel: 'отмена перелёта',
+  cycleRenderScale: 'масштаб рендера (авто / фиксированный)',
+  toggleAA: 'сглаживание вкл / выкл', toggleFps: 'счётчик кадров'
 };
 
 /* ── dispatch ──────────────────────────────────────────────────────────── */
@@ -79,6 +84,7 @@ export const KEYBOARD_MAP: Readonly<Record<string, Action>> = {
   KeyL: 'cyclePhase', KeyK: 'prevPhase', KeyC: 'toggleAutoCycle',
   KeyO: 'openSettings', KeyG: 'toggleTeleports', KeyH: 'toggleHelp',
   KeyP: 'photo', KeyM: 'toggleSound', Pause: 'togglePause',
+  KeyV: 'cycleRenderScale', KeyN: 'toggleAA', KeyI: 'toggleFps',
   Equal: 'speedUp', Minus: 'speedDown', NumpadAdd: 'speedUp', NumpadSubtract: 'speedDown'
 };
 

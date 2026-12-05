@@ -3,7 +3,7 @@
    main thread.
 
    in : { id, specs: TextureSpec[], clear?: boolean }
-   out: { id, images: [{ key, width, height, data }], ms }   (data transferred)
+   out: { id, images: [{ key, width, height, data, ms }], ms }   (data transferred)
         { id, error }                                          on failure
 
    `key` is specKey(spec). The worker keeps the core memo cache between
@@ -26,6 +26,8 @@ export interface TextureImageMsg {
   width: number;
   height: number;
   data: Uint8ClampedArray;
+  /** generation time of this image incl. sources it drew first (cache priority) */
+  ms: number;
 }
 
 export type TextureResponse =
@@ -46,9 +48,11 @@ scope.onmessage = (e: MessageEvent<TextureRequest>): void => {
     const images: TextureImageMsg[] = [];
     const transfer: Transferable[] = [];
     for (const s of specs) {
+      const t1 = performance.now();
       const im = generateImage(s);
+      const ms = performance.now() - t1;
       const data = new Uint8ClampedArray(im.data);
-      images.push({ key: specKey(s), width: im.width, height: im.height, data });
+      images.push({ key: specKey(s), width: im.width, height: im.height, data, ms });
       transfer.push(data.buffer);
     }
     if (clear) clearImageCache();

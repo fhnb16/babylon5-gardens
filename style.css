@@ -329,10 +329,17 @@ body.clean #rideBar{display:none}
 #fatal.show{display:grid}
 /* мир собирается асинхронно (ядро + текстуры в workers): до готовности —
    тихая надпись поверх пустой сцены */
-#loader{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:2;
+/* Загрузчик на весь экран: на ТВ app/poster.ts кладёт сюда последний кадр
+   прошлого запуска (background-image), поэтому холодный старт не чёрный. По
+   готовности (.done) он плавно гаснет и открывает живую сцену; visibility
+   убирает его из отрисовки после затухания (display нельзя анимировать). */
+#loader{position:absolute;inset:0;display:grid;place-content:center;z-index:2;
   pointer-events:none;font-size:13px;letter-spacing:.12em;text-transform:uppercase;
-  color:rgba(219,232,247,.55)}
-#loader.done{display:none}
+  color:rgba(219,232,247,.55);
+  background-position:center;background-size:cover;background-repeat:no-repeat;
+  transition:opacity .6s ease,visibility 0s linear .6s}
+#loader.poster{color:transparent}
+#loader.done{opacity:0;visibility:hidden}
 /* ═══════════════════════════════════════════════════════════════════════════
    ГОРИЗОНТАЛЬНЫЙ РЕЖИМ НА ТЕЛЕФОНЕ
    Семь кнопок столбиком — это 384px, а высота экрана в ландшафте 320…412px.
@@ -421,7 +428,11 @@ body.clean #rideBar{display:none}
    спрятанное не должно ни ловить фокус, ни читаться экранным диктором.
    ═══════════════════════════════════════════════════════════════ */
 html.tv #hud,html.tv .sheet,html.tv #intro,html.tv #pad,
-html.tv #stickBase,html.tv #stickKnob,html.tv #fps,html.tv #caption{display:none!important}
+html.tv #stickBase,html.tv #stickKnob,html.tv #caption{display:none!important}
+/* Счётчик кадров нужен и на ТВ для замеров: сам по себе он скрыт (#fps
+   display:none), показывает его только класс .show — его ставят настройки
+   (переключатель, ?perf, действие toggleFps). */
+html.tv #fps.show{display:block}
 html.tv,html.tv *{cursor:none!important}
 
 /* ── экранное меню ТВ: крупно, для 10-футового интерфейса ── */
@@ -450,5 +461,41 @@ html.tv,html.tv *{cursor:none!important}
   background:rgba(255,217,160,.16);border-color:rgba(255,217,160,.45);
   transform:scale(1.02);
 }
+/* список прокручивается сам (фокус подводит пункт на экран): на ТВ с низкой
+   высотой CSS-пикселей все пункты вместе с группой уже не помещаются */
+#tvMenuList{min-height:0;overflow-y:auto;padding:4px;scrollbar-width:none}
+#tvMenuList::-webkit-scrollbar{display:none}
+.tvgrp{margin:10px 4px 0;font-size:14px;letter-spacing:.22em;text-transform:uppercase;
+  color:rgba(219,232,247,.5);font-weight:600}
+@media (max-height:620px){
+  #tvMenu{padding:16px 24px;gap:6px}
+  .tvi{min-height:42px;padding:6px 18px;font-size:18px}
+  .tvgrp{margin-top:6px;font-size:12px}
+}
 .tvhint{margin-top:6px;font-size:15px;letter-spacing:.06em;color:rgba(219,232,247,.55)}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+
+/* ═══════════════════════════════════════════════════════════════
+   БЕЗ РАЗМЫТИЯ ПОД ИНТЕРФЕЙСОМ (мобильные GPU и ТВ)
+   Канвас перерисовывается каждый кадр, поэтому backdrop-filter заставляет
+   браузер каждый кадр заново размывать всё, что лежит под панелью (14–16px
+   радиус на весь её размер). На планшетах, телефонах и ТВ-чипах это заметная
+   доля кадра. Базовые правила с blur выше оставлены (десктопу с мышью они
+   нужны), а здесь размытие отключается, и стекло получает более плотный фон:
+   читаемость без размытия держит непрозрачность. Блоки повторены дважды —
+   media-запрос и класс html.tv не объединить в один селектор.
+   ═══════════════════════════════════════════════════════════════ */
+@media (pointer:coarse){
+  .glass,.pbtn,#traceInfo,.tabs{-webkit-backdrop-filter:none;backdrop-filter:none}
+  .glass{background:rgba(10,16,28,.88)}
+  .pbtn{background:rgba(14,22,36,.82)}
+  .pbtn:hover{background:rgba(20,32,50,.9)}
+  #traceInfo{background:rgba(9,14,22,.9)}
+  .tabs{background:rgba(9,14,22,.94)}
+}
+html.tv .glass,html.tv .pbtn,html.tv #traceInfo,html.tv .tabs{
+  -webkit-backdrop-filter:none;backdrop-filter:none}
+html.tv .glass{background:rgba(10,16,28,.88)}
+html.tv .pbtn{background:rgba(14,22,36,.82)}
+html.tv #traceInfo{background:rgba(9,14,22,.9)}
+html.tv .tabs{background:rgba(9,14,22,.94)}
