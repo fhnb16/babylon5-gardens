@@ -232,6 +232,7 @@ export const CORE_CONFIG = {
   LIFTCAR: {
     w: 2.6, h: 2.2, len: 7.2, floor: 0.14, pillar: 0.22, belt: 0.12, seat: 0.34,
     glass: 0.05, color: 0xb9c3cd, lamp: 2.6, insideOpacity: 0.1, eye: 0.15,
+    lampLight: 1.2, lampReach: 2.5,
   },
   COLLIDE: { radius: 0.9, ahead: 2.2 },
   TREE_LOD: { near: 34, mid: 90, step: 6, blades: 3, lift: 0.35 },

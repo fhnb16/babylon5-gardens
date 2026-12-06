@@ -39,9 +39,23 @@ function fieldInto(out, p) {
 }
 const scratchField = { t: 0, r: 0, z: 0, alt: 0 };
 
-/** Шаг громкости слоя к цели; k — доля пути за кадр */
-function easeGain(node, target, k) {
-  node.gain.value += (target - node.gain.value) * k;
+/** Громкость слоя плавно к цели — силами аудиопотока.
+    Раньше кадр сам переписывал gain.value: громкость менялась ступеньками
+    с частотой кадров («молния» на слух), а на рывке кадра ступенька
+    выходила крупной и щёлкала. setTargetAtTime сглаживает по каждому
+    сэмплу и от кадра не зависит. Цель сообщается не чаще easeEvery и
+    только когда она сдвинулась: иначе очередь автоматизации растёт. */
+function easeGain(node, target) {
+  if (Math.abs(target - (node._b5t ?? -1)) < 1e-4) return;
+  node._b5t = target;
+  node.gain.setTargetAtTime(target, ac.currentTime, CONFIG.AUDIO_OUT.ease);
+}
+
+/** Мастер без щелчка: короткий спад вместо мгновенного скачка */
+function setMaster(v) {
+  if (!master) return;
+  master.gain.cancelScheduledValues(ac.currentTime);
+  master.gain.setTargetAtTime(v, ac.currentTime, CONFIG.AUDIO_OUT.fade);
 }
 
 /** Журчание слышно только вблизи русла — и по дуге, и по высоте */
@@ -75,7 +89,10 @@ export function birdLevel(f, dayMix) {
    СИНТЕЗ
    ═══════════════════════════════════════════════════════════════════════════ */
 let ac = null, master = null, layers = null;
-let birdTimer = 0, running = false;
+let birdTimer = 0, running = false, easeT = 0;
+/** звук должен играть (не пауза сцены): по нему контекст поднимается сам,
+    если система его приостановила (аудиофокус, «interrupted» на Android) */
+let wanted = false;
 
 export const audio = { on: true, volume: CONFIG.AUDIO.volume, ready: false };
 
@@ -88,6 +105,16 @@ function noiseBuffer(sec) {
     last = (last + 0.024 * (Math.random() * 2 - 1)) / 1.024;
     d[i] = clamp(last * 3.2, -1, 1);
   }
+  /* Сшивка петли: буфер играет по кругу, и конец не совпадал с началом —
+     на каждом обороте тикало. Хвост плавно переходит в начало (равная
+     мощность, шум некоррелирован), петля начинается после сшитого куска. */
+  const n = Math.min(d.length >> 2, Math.floor(ac.sampleRate * CONFIG.AUDIO_OUT.seam));
+  const end = d.length - n;
+  for (let i = 0; i < n; i++) {
+    const t = (i + 0.5) / n;
+    d[end + i] = d[end + i] * Math.cos(t * Math.PI / 2) + d[i] * Math.sin(t * Math.PI / 2);
+  }
+  buf._b5seam = n / ac.sampleRate;
   return buf;
 }
 
@@ -96,9 +123,19 @@ function noiseBuffer(sec) {
 function noiseBand(buf, dest, freq, Q, level, lfoRate, lfoDepth) {
   const src = ac.createBufferSource();
   src.buffer = buf; src.loop = true;
+  /* начало буфера уже прозвучало внутри сшивки хвоста (noiseBuffer) */
+  src.loopStart = buf._b5seam || 0; src.loopEnd = buf.duration;
   src.playbackRate.value = 0.8 + Math.random() * 0.4;   // расстройка слоёв
   const filt = ac.createBiquadFilter();
   filt.type = 'bandpass'; filt.frequency.value = freq; filt.Q.value = Q;
+  /* Частоту фильтра качает LFO. При a-rate Chrome пересчитывает
+     коэффициенты биквада на КАЖДЫЙ сэмпл (тригонометрия × 48 000 × пять
+     полос) — на слабом ядре ТВ-приставки аудиопоток не успевал, и звук
+     трещал и проваливался. Дыханию в десятые доли герца хватает пересчёта
+     раз в блок (128 сэмплов). */
+  if ('automationRate' in filt.frequency) {
+    try { filt.frequency.automationRate = 'k-rate'; } catch { /* старый движок: как было */ }
+  }
   const g = ac.createGain(); g.gain.value = level;
   src.connect(filt).connect(g).connect(dest);
   src.start();
@@ -111,10 +148,16 @@ function noiseBand(buf, dest, freq, Q, level, lfoRate, lfoDepth) {
 
 /** Контекст можно создать только по жесту пользователя */
 export function startAudio() {
-  if (ac) { if (ac.state === 'suspended') ac.resume(); return; }
+  wanted = true;
+  if (ac) { if (ac.state !== 'running') ac.resume(); return; }
   const AC = window.AudioContext || window.webkitAudioContext;
   if (!AC) return;
-  ac = new AC();
+  /* крупный буфер вывода (CONFIG.AUDIO_OUT.latency); старый Safari
+     (webkitAudioContext) опций не принимает */
+  try { ac = new AC({ latencyHint: CONFIG.AUDIO_OUT.latency }); } catch { ac = new AC(); }
+  /* Система может приостановить контекст сама (аудиофокус, звонок,
+     «interrupted» на Android/iOS) — без этого звук пропадал до перезапуска */
+  ac.onstatechange = () => { if (wanted && ac.state !== 'running' && ac.state !== 'closed') ac.resume().catch(() => {}); };
 
   master = ac.createGain();
   master.gain.value = audio.on ? audio.volume : 0;
@@ -203,11 +246,16 @@ export function updateAudio(dt, local, speed, dayMix) {
      замыкания, а на слабом ТВ-чипе это лишняя работа сборщику мусора). */
   const f = fieldInto(scratchField, local);
   const A = CONFIG.AUDIO;
-  const k = Math.min(1, dt * 3);   // плавно, чтобы не щёлкало
 
-  easeGain(layers.wind, windLevel(f, speed) * A.wind, k);
-  easeGain(layers.water, waterLevel(f) * A.water, k);
-  easeGain(layers.hum, humLevel(f) * A.hum, k);
+  /* плавность громкостей ведёт аудиопоток (easeGain); кадр лишь изредка
+     сообщает новые цели */
+  easeT -= dt;
+  if (easeT <= 0) {
+    easeT = CONFIG.AUDIO_OUT.easeEvery;
+    easeGain(layers.wind, windLevel(f, speed) * A.wind);
+    easeGain(layers.water, waterLevel(f) * A.water);
+    easeGain(layers.hum, humLevel(f) * A.hum);
+  }
 
   const birds = birdLevel(f, dayMix);
   birdTimer -= dt;
@@ -220,13 +268,14 @@ export function updateAudio(dt, local, speed, dayMix) {
 
 export function setVolume(v) {
   audio.volume = clamp(v, 0, 1);
-  if (master) master.gain.value = audio.on ? audio.volume : 0;
+  setMaster(audio.on ? audio.volume : 0);
 }
 export function setEnabled(on) {
   audio.on = on;
-  if (master) master.gain.value = on ? audio.volume : 0;
+  setMaster(on ? audio.volume : 0);
 }
 export function suspendAudio(pause) {
   if (!ac) return;
+  wanted = !pause;
   if (pause) ac.suspend(); else ac.resume();
 }

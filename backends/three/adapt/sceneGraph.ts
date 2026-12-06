@@ -43,7 +43,8 @@ import type {
 import { liftRadius } from '../../../core/scene/structuresDynamics.ts';
 import type { TexturePool } from '../../../app/workers/texturePool.ts';
 import {
-  createHullUniforms, createLegacyMaterial, createWindUniforms, type HullUniforms, type WindUniforms
+  createHullUniforms, createLegacyMaterial, createWindUniforms, patchCabinLamp,
+  type CabinLamp, type HullUniforms, type WindUniforms
 } from '../materials/legacy.ts';
 import { createTextureSet, type RendererLike, type TextureSet } from './textures.ts';
 /* node flavour: TYPE imports only — the module itself arrives as
@@ -185,6 +186,30 @@ const isSectored = (m: MeshDesc): boolean => !!m.instances && !m.dynamic && !!m.
 
 /* the glow axial billboard (core/scene/ambient.ts) */
 const GLOW_ROLE = 'glow';
+
+/* monorail cabin (core/scene/structures.ts): its ceiling strip lights the body */
+const CABIN = { lamp: 'lift.lamp', body: 'lift.body' };
+
+/** The cabin lamp strip from the lamp mesh itself: its lower (emitting) face,
+    long axis = the longest bbox side; colour = the lamp's unlit HDR colour. */
+function cabinLampOf(scene: SceneDesc): CabinLamp | null {
+  const m = scene.meshes.find(x => x.role === CABIN.lamp);
+  const g = m && scene.geometries[m.geometry];
+  const d = m && scene.materials[m.materials[0]];
+  if (!g || !d) return null;
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < g.position.length; i += 3) {
+    for (let k = 0; k < 3; k++) {
+      lo[k] = Math.min(lo[k], g.position[i + k]);
+      hi[k] = Math.max(hi[k], g.position[i + k]);
+    }
+  }
+  const ax = [0, 1, 2].reduce((a, k) => (hi[k] - lo[k] > hi[a] - lo[a] ? k : a), 0);
+  const a = [(lo[0] + hi[0]) / 2, lo[1], (lo[2] + hi[2]) / 2], b = [...a];
+  a[ax] = lo[ax]; b[ax] = hi[ax];
+  const L = CORE_CONFIG.LIFTCAR;
+  return { a, b, color: d.baseColor.map(c => c * L.lampLight), reach: L.lampReach };
+}
 
 /* render option grassNear: populations drawn only within the crown LOD's near ring */
 const NEAR_ROLES = ['tufts', 'blob'];
@@ -437,6 +462,16 @@ export function createThreeWorld(scene: SceneDesc,
     const crowns = lods.find(l => l.desc.role === 'crowns') ?? lods[0];
     for (const role of NEAR_ROLES) {
       crowns.addNearSet((objects.get(role) ?? []).filter((o): o is THREE.InstancedMesh => (o as THREE.InstancedMesh).isInstancedMesh));
+    }
+  }
+
+  /* the cabin lamp lights the cabin interior (classic; the tracers take the
+     lamp as a meshEmission emitter themselves) */
+  const lamp = nm ? null : cabinLampOf(scene);
+  if (lamp) {
+    for (const o of objects.get(CABIN.body) ?? []) {
+      const mm = (o as THREE.Mesh).material;
+      for (const mat of Array.isArray(mm) ? mm : [mm]) patchCabinLamp(mat, lamp);
     }
   }
 

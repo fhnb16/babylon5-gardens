@@ -358,6 +358,68 @@ export function fadeByFog<M extends THREE.Material>(mat: M): M {
   return mat;
 }
 
+/** Ceiling strip lamp of a monorail cabin, in the cabin's local frame. */
+export interface CabinLamp {
+  /** strip endpoints (local, emitting face) */
+  a: readonly number[]; b: readonly number[];
+  /** linear HDR radiance of the strip × light strength */
+  color: readonly number[];
+  /** distance at which the irradiance halves */
+  reach: number;
+}
+
+/**
+ * The cabin lamp lights the cabin itself (classic raster). The lamp mesh is
+ * unlit-emissive only, so at night the interior stayed black outside the
+ * path tracer. A line light (closest point on the strip, Lambert, smooth
+ * falloff) is added to the cabin body's own direct diffuse: no scene light,
+ * so no other program pays for it. Outer faces look away from the strip
+ * (N·L < 0) and stay unlit. Endpoints go to view space per instance in the
+ * vertex shader (instanceMatrix: one cabin per instance).
+ */
+export function patchCabinLamp<M extends THREE.Material>(mat: M, lamp: CabinLamp): M {
+  if (mat.userData.__cabinLamp) return mat;
+  mat.userData.__cabinLamp = true;
+  const u = {
+    uLampA: { value: new THREE.Vector3().fromArray(lamp.a as number[]) },
+    uLampB: { value: new THREE.Vector3().fromArray(lamp.b as number[]) },
+    uLampColor: { value: new THREE.Color(lamp.color[0], lamp.color[1], lamp.color[2]) },
+    uLampReach2: { value: lamp.reach * lamp.reach }
+  };
+  const prev = mat.onBeforeCompile;
+  mat.onBeforeCompile = (s: Shader, r: THREE.WebGLRenderer) => {
+    prev?.call(mat, s, r);
+    Object.assign(s.uniforms, u);
+    s.vertexShader = s.vertexShader
+      .replace('#include <common>', '#include <common>\n uniform vec3 uLampA, uLampB;\n varying vec3 vLampA, vLampB;')
+      .replace('#include <project_vertex>', `#include <project_vertex>
+        {
+          mat4 cabM = modelViewMatrix;
+          #ifdef USE_INSTANCING
+            cabM = modelViewMatrix * instanceMatrix;
+          #endif
+          vLampA = ( cabM * vec4( uLampA, 1.0 ) ).xyz;
+          vLampB = ( cabM * vec4( uLampB, 1.0 ) ).xyz;
+        }`);
+    s.fragmentShader = s.fragmentShader
+      .replace('#include <common>', '#include <common>\n uniform vec3 uLampColor;\n uniform float uLampReach2;\n varying vec3 vLampA, vLampB;')
+      .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+        {
+          vec3 lp = - vViewPosition;
+          vec3 ab = vLampB - vLampA;
+          float lt = clamp( dot( lp - vLampA, ab ) / max( dot( ab, ab ), 1e-6 ), 0.0, 1.0 );
+          vec3 lv = vLampA + ab * lt - lp;
+          float ld2 = max( dot( lv, lv ), 1e-6 );
+          float ndl = max( dot( normal, lv * inversesqrt( ld2 ) ), 0.0 );
+          reflectedLight.directDiffuse += BRDF_Lambert( material.diffuseColor ) * uLampColor
+            * ( ndl * uLampReach2 / ( uLampReach2 + ld2 ) );
+        }`);
+  };
+  const key = mat.customProgramCacheKey;
+  mat.customProgramCacheKey = () => (key ? key.call(mat) : '') + '-cabinlamp';
+  return mat;
+}
+
 /** Roughness into the frame alpha for the photo-mode tracer (legacy patchRoughnessAlpha). */
 export function patchRoughnessAlpha<M extends THREE.Material>(mat: M): M {
   if (mat.userData.__ra) return mat;

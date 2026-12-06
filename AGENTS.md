@@ -11,7 +11,7 @@ Babylon.js). R = 50, L = 300 units, **1 unit = 10 m**. Everything is
 procedural: Canvas2D textures, primitive-built structures, WebAudio sound —
 scene assets are generated. The packaged app also ships launcher artwork and licensed OIDN weights.
 
-Current state (v2.14.1): three.js r187. The app shell is TypeScript in `app/`
+Current state (v2.14.2): three.js r187. The app shell is TypeScript in `app/`
 (entry `app/main.ts`, loaded by `index.html`). **The world is built by
 `core/` `buildScene()` + `backends/three` `createThreeWorld()`**; the legacy
 `js/world.js`, `structures.js`, `textures.js`, `util.js` and `app/lights.ts`
@@ -376,6 +376,14 @@ or rename code they check, update the test in the same change only if you own
 - **TV boxes are often CPU-bound in JS** (draw-call submission): fewer draws
   (`mergeSectors`) beat fewer pixels there. Adaptive resolution steps down only
   when frame JS < `CONFIG.ADAPT.cpuBound` of the frame interval.
+- **WebAudio on TV boxes** (`js/audio.js`): never write `param.value` per
+  frame (zipper noise, clicks on frame hitches) — use `setTargetAtTime`;
+  LFO-modulated `BiquadFilter.frequency` must be `k-rate` (a-rate recomputes
+  coefficients per sample and starves the audio thread); the context uses
+  `latencyHint: 'playback'` (`CONFIG.AUDIO_OUT`).
+- **Cabin lamp is a shader term, not a light** (`materials/legacy.ts
+  patchCabinLamp`, classic only): the monorail lamp lights only the cabin
+  body. The node (WebGPU) path doesn't have it yet.
 - **Measure on the device, not on the desktop.** TV numbers come from
   `tools/device-bench.mjs` (or `?bench=N` + `adb logcat -s B5`); desktop Edge
   numbers say nothing about Mali-G31. Kiosk panels may run other WebViews
