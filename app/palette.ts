@@ -19,8 +19,10 @@ export function applyPalette(ph: number) {
   if (!world) return;
   world.applyLighting(s);
   /* столько света остаётся в тени от осевых источников — по нему
-     трассировка и решает, насколько темнить затенённое */
-  const n = world.lights.points.length;
+     трассировка и решает, насколько темнить затенённое. Число — полного
+     ряда: профиль ТВ оставляет меньше источников, но их яркость сложена
+     в оставшиеся (adapt/lights.ts), и баланс света тот же. */
+  const n = world.lights.equivalent;
   setAmbientShare(s.hemiIntensity / (s.hemiIntensity + n * s.pointIntensity + 1e-6));
 }
 

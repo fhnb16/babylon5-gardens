@@ -106,6 +106,7 @@ export const applyDpr = () => {
 
 /** Начальная ступень плотности под текущий пресет */
 export function resetDpr() {
+  liveT = 0;
   app.dprCap = capForQuality();
   app.dprIndex = startDpr();
 }
@@ -170,7 +171,7 @@ const rendererLabel = () => {
    без параметров ничего не пишет.
    ═══════════════════════════════════════════════════════════════════════════ */
 /* Каждое какое окно писать в logcat Android без ?perf (окно — CONFIG.ADAPT.window с) */
-const PERF_LOG_EVERY = 10;
+const PERF_LOG_EVERY: number = CONFIG.ADAPT.logEvery;
 /** раз в сколько окон писать; 0 — не писать, −1 — ещё не решено */
 let perfLog = -1;
 const perfLogEvery = () => {
@@ -210,15 +211,29 @@ function promoteTier(fps: number, winT: number) {
    шестидесяти по 16 даёт «58 fps», а рукой это чувствуется как провал.
    Поэтому копим и худший кадр окна. */
 let frames = 0, winT = 0, upT = 0, worstDt = 0;
+/* JS кадра за окно, с. Если он занимает почти весь интервал кадров
+   (CONFIG.ADAPT.cpuBound), кадр держит процессор (JS отрисовки на слабой
+   ТВ-приставке), а не пиксели: опускать разрешение бесполезно — картинка
+   мылилась бы без выигрыша. Сравнивать fps до и после шага ненадёжно: в
+   туре сцена меняется быстрее, чем окно успевает что-то показать. */
+let cpuT = 0;
+/** сколько секунд мир уже рисуется (для разогрева CONFIG.ADAPT.warmSec) */
+let liveT = 0;
 /** Кадр для адаптации. dt — СЫРОЙ интервал кадра, с (loop.ts): ограниченный
     шаг симуляции (0.05 с) прятал бы провалы ниже 20 fps. */
-export function adaptFrame(dt: number) {
-  frames++; winT += dt;
+export function adaptFrame(dt: number, cpu = 0) {
+  frames++; winT += dt; cpuT += cpu;
   worstDt = Math.max(worstDt, dt);
   if (winT >= CONFIG.ADAPT.window) {
     const fps = frames / winT;
-    if (fps < downFps() && app.dprIndex > 0) { app.dprIndex--; applyDpr(); upT = 0; }
-    else if (fps > upFps()) {
+    const cpuShare = cpuT / winT;
+    liveT += winT;
+    /* первые секунды — сборка программ и заливка текстур: решения по ним ложные */
+    const warm = liveT < CONFIG.ADAPT.warmSec;
+    if (warm) upT = 0;
+    else if (fps < downFps() && app.dprIndex > 0 && cpuShare < CONFIG.ADAPT.cpuBound) {
+      app.dprIndex--; applyDpr(); upT = 0;
+    } else if (fps > upFps()) {
       upT += winT;
       if (upT >= CONFIG.ADAPT.upHold && app.dprIndex < app.dprCap) { app.dprIndex++; applyDpr(); upT = 0; }
     } else upT = 0;
@@ -237,7 +252,7 @@ export function adaptFrame(dt: number) {
         `${fps.toFixed(0)} fps   худший кадр ${(worstDt * 1000).toFixed(0)} мс (${worstFps.toFixed(0)} fps)\n`
         + `рендер ×${renderScale().toFixed(2)}   доля ${(applied.frac * 100).toFixed(0)}%   ${app.aaLabel}   ${rendererLabel()}\n`
         + `канвас ${cw}×${ch}   сцена ${sw}×${sh}\n`
-        + `профиль ${app.profile ?? '—'}   класс ${app.tier}   ${hz > 0 ? hz.toFixed(0) + ' Гц' : 'Гц ?'}   программ ${programCount()}\n`
+        + `профиль ${app.profile ?? '—'}   класс ${app.tier}   ${hz > 0 ? hz.toFixed(0) + ' Гц' : 'Гц ?'}   программ ${programCount()}   JS ${(cpuShare * 100).toFixed(0)}%\n`
         + `draw ${r.calls}   tri ${(r.triangles / 1000).toFixed(0)}k`;
     }
     const every = perfLogEvery();
@@ -247,10 +262,10 @@ export function adaptFrame(dt: number) {
         scale: +renderScale().toFixed(3), fraction: +applied.frac.toFixed(3),
         canvas: `${cw}x${ch}`, scene: `${sw}x${sh}`,
         calls: r.calls, triangles: r.triangles, programs: programCount(),
-        profile: app.profile, tier: app.tier, gpu: app.gpu, hz: +hz.toFixed(1),
+        profile: app.profile, tier: app.tier, gpu: app.gpu, hz: +hz.toFixed(1), cpuShare: +cpuShare.toFixed(2),
         renderer: rendererInfo()?.kind ?? ''
       }));
     }
-    frames = 0; winT = 0; worstDt = 0;
+    frames = 0; winT = 0; worstDt = 0; cpuT = 0;
   }
 }

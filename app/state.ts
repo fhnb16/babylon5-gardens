@@ -116,10 +116,26 @@ export const currentQuality = (): string => {
 export function worldRenderOptions(): WorldRenderOptions | undefined {
   const p = tvProfile();
   if (!p) return undefined;
-  return {
+  const o: WorldRenderOptions = {
     lights: p.lights, ripple: p.ripple, mirror: p.mirror !== 0, spars: p.spars,
-    crownsOpaque: p.crownsOpaque, grassNear: p.grassNear
+    crownsOpaque: p.crownsOpaque, grassNear: p.grassNear, singlePass: true,
+    mergeSectors: true
   };
+  return { ...o, ...renderOverrides() };
+}
+
+/** ?ro=spars:0,lights:3 — подбор профиля на устройстве без пересборки
+    (tools/device-bench.mjs). Числа — как есть, 0/1 у флагов — нет/да. */
+function renderOverrides(): Partial<WorldRenderOptions> {
+  const raw = new URLSearchParams(location.search).get('ro');
+  if (!raw) return {};
+  const out: Record<string, number | boolean> = {};
+  for (const kv of raw.split(',')) {
+    const [k, v] = kv.split(':');
+    if (!k || v === undefined) continue;
+    out[k] = k === 'lights' ? +v : v === '1';
+  }
+  return out as Partial<WorldRenderOptions>;
 }
 
 /** Густота зелени с потолком профиля (без профиля — как есть) */

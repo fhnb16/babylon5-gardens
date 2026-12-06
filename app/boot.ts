@@ -7,8 +7,8 @@ import { prefs } from './prefs.ts';
 import { rebuild } from './scene.ts';
 import { goTo } from './flight.ts';
 import { createRenderer, parseRendererMode, type B5Renderer, type RendererMode } from '../backends/three/renderer.ts';
-import { createRenderPipeline, type PostOptions, type PostPipeline } from '../backends/three/post/pipeline.ts';
-import { axisSunScreen } from '../backends/three/post/axisRays.ts';
+import type { PostOptions, PostPipeline } from '../backends/three/post/pipeline.ts';
+import type { axisSunScreen as AxisSunScreen } from '../backends/three/post/axisRays.ts';
 import { renderFrame } from '../js/photo.js';
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -50,6 +50,10 @@ export const rendererFromUrl = (search = location.search): boolean =>
 
 let b5r: B5Renderer | null = null;
 let post: PostPipeline | null = null;
+/* Цепочка нового пути и луч оси тянут three/webgpu (≈750 КБ): грузятся
+   динамически и только для не-классического рендерера. Классика (и ТВ)
+   их не скачивает вовсе — это заметная доля холодного старта заставки. */
+let sunScreen: typeof AxisSunScreen | null = null;
 /** опции цепочки, которые настройки успели сообщить до её создания */
 let pendingPost: Partial<PostOptions> = {};
 
@@ -75,8 +79,8 @@ export function renderNow(renderer: unknown, scene: THREE.Scene, camera: THREE.C
     renderFrame(renderer, scene, camera, worldRotZ);
     return;
   }
-  if (!post) return;
-  axisSunScreen(camera, CONFIG.L / 2, _sun);
+  if (!post || !sunScreen) return;
+  sunScreen(camera, CONFIG.L / 2, _sun);
   post.setSunScreen(_sun.uv, _sun.visible);
   post.render(advance);
 }
@@ -188,7 +192,12 @@ export async function bootRenderer(): Promise<void> {
   const camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.2, CONFIG.FAR);
   initScene({ renderer, scene, camera });
   if (!isClassic()) {
-    post = createRenderPipeline(renderer as WebGPURenderer, scene, camera, {
+    const [pipe, rays] = await Promise.all([
+      import('../backends/three/post/pipeline.ts'),
+      import('../backends/three/post/axisRays.ts')
+    ]);
+    sunScreen = rays.axisSunScreen;
+    post = pipe.createRenderPipeline(renderer as WebGPURenderer, scene, camera, {
       /* классическое свечение — точный порт прежнего и дешевле bloom() */
       bloomImpl: 'classic',
       exposure: renderer.toneMappingExposure,

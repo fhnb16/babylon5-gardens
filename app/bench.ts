@@ -1,3 +1,4 @@
+import { CONFIG } from './cfg.ts';
 import { app } from './state.ts';
 import { tour } from './tour.ts';
 import { dispatch } from './input/actions.ts';
@@ -17,12 +18,10 @@ import { rendererInfo } from './boot.ts';
    (main.ts) — рендерер, описание сцены, текстуры, компиляция, первый кадр.
    ═══════════════════════════════════════════════════════════════════════════ */
 
-/* Числа замера; их место — CONFIG.BENCH { seconds, warmSec } (js/config.js),
-   пока записи там нет — здесь. */
-/** длительность замера по умолчанию (?bench без числа), с */
-const BENCH_DEFAULT_SEC = 30;
-/** разогрев после первого кадра, с */
-const BENCH_WARM_SEC = 3;
+/* Числа замера — CONFIG.BENCH { seconds, warmSec } (js/config.js):
+   длительность по умолчанию (?bench без числа) и разогрев после первого кадра, с */
+const BENCH_DEFAULT_SEC: number = CONFIG.BENCH.seconds;
+const BENCH_WARM_SEC: number = CONFIG.BENCH.warmSec;
 
 export interface BenchResult {
   /** кадров в замере */

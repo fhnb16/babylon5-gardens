@@ -23,4 +23,15 @@ export interface WorldRenderOptions {
   crownsOpaque?: boolean;
   /** grass tufts and blob decals only within the near LOD ring (default false) */
   grassNear?: boolean;
+  /** transparent double-sided materials in ONE pass (forceSinglePass). By
+      default WebGLRenderer draws them twice (back, then front) and flips
+      `side` + `needsUpdate` around each draw — a program re-derivation twice a
+      frame per material (sun tube, lift glass, glow): measurable CPU on TV
+      boxes. Back faces then sort with the front ones (default false). */
+  singlePass?: boolean;
+  /** one draw per instanced population instead of one per angular sector
+      (instancing.ts mergeChunks). Sectors barely cull from inside the
+      cylinder; on a TV box every draw costs ~0.4 ms of WebGLRenderer JS
+      (default false). */
+  mergeSectors?: boolean;
 }

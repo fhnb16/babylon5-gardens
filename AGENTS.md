@@ -11,7 +11,7 @@ Babylon.js). R = 50, L = 300 units, **1 unit = 10 m**. Everything is
 procedural: Canvas2D textures, primitive-built structures, WebAudio sound —
 scene assets are generated. The packaged app also ships launcher artwork and licensed OIDN weights.
 
-Current state (v2.14.0): three.js r187. The app shell is TypeScript in `app/`
+Current state (v2.14.1): three.js r187. The app shell is TypeScript in `app/`
 (entry `app/main.ts`, loaded by `index.html`). **The world is built by
 `core/` `buildScene()` + `backends/three` `createThreeWorld()`**; the legacy
 `js/world.js`, `structures.js`, `textures.js`, `util.js` and `app/lights.ts`
@@ -27,7 +27,7 @@ backend. Android packages the web build for phones, tablets, Android TV and its 
 | Doc | Language | What |
 |---|---|---|
 | [README.md](README.md) | Russian | user-facing overview, features, controls, quick start |
-| [docs/ROADMAP.md](docs/ROADMAP.md) | Russian | approved plan: architecture decisions, waves 0–5, verification, risks |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | Russian | approved plan: architecture decisions, waves 0–6 (6 = TV performance, with device budgets and measurements), verification, risks |
 | [docs/design-log.md](docs/design-log.md) | Russian | historical design log up to v2.10.x — *why* the code is the way it is; search it before "fixing" something odd |
 
 ## Repo map
@@ -52,12 +52,14 @@ Status: **now** = exists, **wip** = in progress, **planned** = later waves.
 | `app/input/{keyboard,remote,pointer,touch,gamepad}.ts` | now | device front-ends that map input onto actions (analog flight/look stays in `ctl`) |
 | `app/tv-mode.ts`, `app/tv.ts` | now | TV/kiosk mode: pure part (`?mode=tv` parse, `TV` constants, overlay navigation) and DOM part (Wake Lock, auto-tour/cycle) |
 | `app/ui/{sheets,hud,teleport-menu,settings,help,tv-overlay}.ts` | now | UI sheets, HUD, teleport menu, settings, help, D-pad TV overlay |
-| `app/workers/{textures.worker,texturePool}.ts` | now | texture generation off the main thread |
+| `app/gpu-tier.ts` | now | pure GPU classification (`CONFIG.GPU_TIER` regex lists → tier 0/1/2), TV profile pick (`?profile=TV0\|TV1\|off`), WebGL2 probe; Vitest `test/gpu-tier.test.ts` |
+| `app/{bench,cache,poster}.ts` | now | `?bench=N` frame stats, IndexedDB world cache (`CONFIG.CACHE`, keyed by `VERSION`), screensaver poster (Cache Storage) |
+| `app/workers/{textures.worker,texturePool,scene.worker,sceneBuilder}.ts` | now | texture generation and `buildScene` off the main thread |
 | `sw.js`, `manifest.webmanifest`, `icons/` | now (root) | PWA; SW imports `VERSION`, precaches the complete production build; `vite.config.ts` copies/builds them into `dist/` |
 | `test.mjs`, `test/dom-stub.mjs`, `views.mjs` | now | legacy self-test (~70 blocks, the de-facto spec), DOM stub, viewpoint metrics; also enforces that `js/`, `app/`, `core/` and the adapter never import the old world or `test/legacy-oracle/` |
 | `test/legacy-oracle/{world,structures,textures,util}.js` | now | the **deleted legacy world code, kept only as test oracles** (parity of `core/` against the old output). Never imported by app code |
 | `test/actions.test.ts`, `test/flight.test.ts` | now | Vitest: action layer + TV-mode helpers; flight camera looks along the flight direction |
-| `tests/browser/*.spec.ts` | now | Playwright (system Edge): `smoke` (boot, teleport, phase change, TV-mode scenario, SMAA + legacy path tracing), `core-world` / `renderer` (adapter and WebGPU/WebGL2 vs reference images), `post-pipeline` (RenderPipeline modes, ACES probe, TAA scale), `pt-smoke`, `pt-unit`, `pt-surface`, `pt-output`, `pt-view` (path tracer: traversal vs CPU, surface, output, view) |
+| `tests/browser/*.spec.ts` | now | Playwright (system Edge): `smoke` (boot, teleport, phase change, TV-mode scenario, SMAA + legacy path tracing), `core-world` / `renderer` (adapter and WebGPU/WebGL2 vs reference images), `post-pipeline` (RenderPipeline modes, ACES probe, TAA scale), `perf-budget` (draw/triangle/program ceilings per TV0/TV1/LOW/HIGH, no `three.webgpu` on classic start), `pt-smoke`, `pt-unit`, `pt-surface`, `pt-output`, `pt-view` (path tracer: traversal vs CPU, surface, output, view) |
 | `tests/browser/ref/core-world/` | now | 18 reference PNGs (9 views × day/night) captured from the classic direct render; the WebGPU/WebGL2 path must match them (mean ≤ ~1.3/255) |
 | `core/scene/types.ts` | now | **contract**: `SceneDesc`, `WorldParams`, roles, lighting state |
 | `core/shading/contracts.ts` | now | **contract**: kernel I/O signatures, `farFromFootprint`, `AOV_FORMATS` |
@@ -73,6 +75,7 @@ Status: **now** = exists, **wip** = in progress, **planned** = later waves.
 | `tools/snapshot-world.mjs`, `tools/snapshot-lib.mjs`, `test/golden/` | now | golden world snapshots, **captured from the adapter** (`createThreeWorld`), not the legacy code |
 | `tools/{core-world,post-lab}.{html,ts}` | now | dev pages for adapter / pipeline checks (used by the Playwright specs) |
 | `tools/texture-diff.*` | now | texture comparison page |
+| `tools/device-bench.mjs` | now | on-device measurement over `adb` + WebView DevTools: fps, frame percentiles, canvas, main-thread load, optional CPU profile |
 | `pathtracer/bvh/` | now | BVH builder (SAH, TLAS/BLAS, packing, CPU reference traversal) |
 | `pathtracer/{device,three-interop,scene-upload,gpu-scene,textures,materials,rays,kernels,integrator}.ts`, `pathtracer/wgsl/` | now | WebGPU device (shareable with three), scene/material/texture upload, wavefront integrator and kernels; WGSL: traversal, `surface`, `bsdf_{std,glass,water}`, light kernels, accumulate/resolve; CPU references `*-ref.ts` |
 | `pathtracer/lights/` | now | light sampling: equiangular tube (`tube.ts`), alias tables, light tree (`light-tree.ts`), packing worker |
@@ -81,7 +84,7 @@ Status: **now** = exists, **wip** = in progress, **planned** = later waves.
 | `pathtracer/{smoke,test,tools}/` | now | browser smoke pages, Vitest CPU/Node tests (BVH, BSDF, lights, sampler, convergence, denoise, calibration), tooling |
 | `backends/threert/` | now / wip | ThreeRT spike results (README), `src/sim/` (camera, controls, collide, modes), `tools/bake.mjs`, `tools/shots.mjs`; native station adapter, material functions, game entry, and offline validation tools |
 | `backends/three/renderer.ts` | now | `createRenderer({ mode: 'webgpu' \| 'webgl2' \| 'classic' })`; on WebGPU shares the `GPUDevice` with the path tracer; `info.kind` reports what actually runs |
-| `backends/three/adapt/` | now | `SceneDesc` → three objects (`createThreeWorld`, instancing, LOD, dynamics, palette, textures, billboards); imports `three` only |
+| `backends/three/adapt/` | now | `SceneDesc` → three objects (`createThreeWorld`, instancing, LOD, dynamics, palette, textures, billboards); imports `three` only. `render-options.ts` = `WorldRenderOptions` (TV profile: light count, ripple, mirror, spars, opaque far crowns, single-pass transparents, merged sector chunks) — render-side only, the world data stays identical |
 | `backends/three/materials/{legacy,node}.ts` | now | classic GLSL `onBeforeCompile` materials / node (TSL) materials (`MeshStandardNodeMaterial`, `WindNodeMaterial`, `SpriteNodeMaterial`) |
 | `backends/three/tsl/` | now | node-material pieces over `core/shading` kernels: `kernelBridge`, `hull`, `wind`, `fogfade`, `billboards`, `displayOutput` — the only place (with `materials/node.ts`) that imports `three/webgpu` / `three/tsl` |
 | `backends/three/post/` | now | `createRenderPipeline` (RenderPipeline: traa/smaa/fxaa/bloom, axis rays, FSR EASU/RCAS, ACES); own README |
@@ -241,7 +244,11 @@ by ThreeRT `MaterialFunction`s):
 - Backends import three as follows: the adapter and app use `three`; only
   `backends/three/materials/node.ts`, `tsl/*` and `post/*` use `three/webgpu`
   and `three/tsl`. Both entry points share one `three.core.js`
-  (`renderer.ts: assertSingleThree()` checks it).
+  (`renderer.ts: assertSingleThree()` checks it). App code reaches those
+  modules **only through dynamic `import()`** (`renderer.ts`,
+  `materials/load.ts`, `boot.ts` for `post/*`, `path-session.ts`): the
+  classic start — and every Android TV screensaver launch — must not download
+  the ~750 KB `three.webgpu` chunk (`perf-budget.spec.ts` checks it).
 
 ## Testing tiers
 
@@ -299,8 +306,8 @@ or rename code they check, update the test in the same change only if you own
 - **Pinned versions: three 0.187.0, three-mesh-bvh 0.9.18,
   three-gpu-pathtracer 0.0.28** (since v2.11.0). The legacy GLSL
   `onBeforeCompile` patches anchor on r187 `#include <...>` chunk names (all
-  verified) and the classic WebGLRenderer is still the default (the legacy path
-  tracer adapter still uses `three-gpu-pathtracer` until P-INT lands). Don't bump
+  verified) and the classic WebGLRenderer is still the default (`js/pathtrace.js`
+  keeps `three-gpu-pathtracer` as the fallback for devices without WebGPU). Don't bump
   versions casually: re-verify chunk anchors, the path-tracer adapter and the
   golden snapshots on every upgrade. (The historic r165 pin came from
   `realism-effects`/`postprocessing` supporting only ≤ 0.163; never adopted.)
@@ -359,3 +366,17 @@ or rename code they check, update the test in the same change only if you own
   `onBeforeCompile` shader patches are invisible to it.
 - The production service worker must precache the complete same-scope build for offline launch, including lazy chunks and OIDN weights.
 - **`up` is toward the station axis**, not world +Y; use the station-up basis.
+- **Per-frame program re-derivation (classic).** One material shared by an
+  `InstancedMesh` and a plain `Mesh` flips three's program key every draw;
+  a transparent `DoubleSide` material without `forceSinglePass` flips
+  `needsUpdate` between its two passes. On a desktop this is invisible; on a
+  Cortex-A35 TV-class CPU it was a large share of the frame. The adapter keeps
+  twin materials per instancing kind (`sceneGraph.ts matFor`) and single-passes
+  transparents under the TV profile — don't share materials across both kinds.
+- **TV boxes are often CPU-bound in JS** (draw-call submission): fewer draws
+  (`mergeSectors`) beat fewer pixels there. Adaptive resolution steps down only
+  when frame JS < `CONFIG.ADAPT.cpuBound` of the frame interval.
+- **Measure on the device, not on the desktop.** TV numbers come from
+  `tools/device-bench.mjs` (or `?bench=N` + `adb logcat -s B5`); desktop Edge
+  numbers say nothing about Mali-G31. Kiosk panels may run other WebViews
+  concurrently — note it next to the numbers.

@@ -1,5 +1,7 @@
 import { $, stage } from './dom.ts';
-import { app, renderer, camera, cappedGreen } from './state.ts';
+import { app, renderer, camera, scene, cappedGreen } from './state.ts';
+
+const sceneNow = () => scene;
 import { prefs, applyStoredWorld } from './prefs.ts';
 import { boot, bootRenderer } from './boot.ts';
 import { classifyGpu, pickProfile, probeGpu, tierPrefKey, type GpuTier } from './gpu-tier.ts';
@@ -153,6 +155,11 @@ async function start() {
     }),
     dispatch
   };
+  /* Отладочный доступ к three для замеров на устройстве (tools/device-bench.mjs):
+     только с ?perf, в обычном запуске наружу ничего не торчит. */
+  if (new URLSearchParams(location.search).has('perf')) {
+    (window as unknown as { __b5three?: unknown }).__b5three = { renderer, scene: () => sceneNow(), camera };
+  }
 
   loop();
 }

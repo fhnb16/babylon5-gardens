@@ -15,6 +15,13 @@ const pressed: boolean[] = [];
 let analog = false;
 const BUTTONS = Object.entries(GAMEPAD_MAP).map(([i, key]) => [+i, key] as const);
 
+/* Опрос только после gamepadconnected. getGamepads() каждый кадр без
+   геймпада — заметная доля кадра на ТВ-приставке (Cortex-A35, ~1%), а
+   браузер всё равно не отдаёт геймпад до первого его события. */
+let pads = 0;
+addEventListener('gamepadconnected', () => { pads++; });
+addEventListener('gamepaddisconnected', () => { pads = Math.max(0, pads - 1); });
+
 function firstPad(): Gamepad | null {
   for (const p of navigator.getGamepads()) if (p && p.connected) return p;
   return null;
@@ -28,6 +35,7 @@ function clearAnalog() {
 /** @param dt  шаг кадра, с: поворот стиком — с постоянной угловой скоростью */
 export function pollGamepads(dt: number) {
   if (!navigator.getGamepads) return;
+  if (!pads) { if (analog) clearAnalog(); return; }
   const gp = firstPad();
   if (!gp) { if (analog) clearAnalog(); return; }
 

@@ -1172,11 +1172,10 @@ let sceneFrac = 1;
 /* Ниже растяжение не включаем: разница в доли процента — это округление
    размеров, а не потерянное разрешение. */
 const UP_EPS = 0.999;
-/* Доля, при которой резкость при растяжении достигает CONFIG.POST.sharpen */
-const SHARPEN_FULL_AT = 0.65;
 /** Сила резкости для доли разрешения: чем сильнее растянуто, тем больше
-    высоких частот потеряно и тем сильнее их подчёркиваем. */
-export const sharpenFor = frac => frac < UP_EPS ? CONFIG.POST.sharpen * (1 - frac) / SHARPEN_FULL_AT : 0;
+    высоких частот потеряно и тем сильнее их подчёркиваем. Полной силы
+    CONFIG.POST.sharpen она достигает на доле CONFIG.POST.sharpenFull. */
+export const sharpenFor = frac => frac < UP_EPS ? CONFIG.POST.sharpen * (1 - frac) / CONFIG.POST.sharpenFull : 0;
 
 /** Доля разрешения сцены для обычного кадра (perf.ts). Буферы меняются при
     следующем resizePost(). */

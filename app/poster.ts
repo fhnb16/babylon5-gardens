@@ -26,19 +26,15 @@ import { app } from './state.ts';
 const CACHE_NAME = 'b5-poster';
 const posterKey = () => new URL('./b5-poster.jpg', document.baseURI).href;
 
-/* Числа живут в CONFIG.TV (js/config.js), но эту запись добавляет лид: пока её
-   нет, берём значения по умолчанию отсюда. posterFirstSec — когда снять первый
+/* Числа — в CONFIG.TV (js/config.js): posterFirstSec — когда снять первый
    кадр после первого же отрисованного; posterEverySec — период обновления;
    posterQuality — качество JPEG (0…1). */
-const DEFAULT_FIRST_SEC = 20;
-const DEFAULT_EVERY_SEC = 180;
-const DEFAULT_QUALITY = 0.7;
 /** Короче этого — не кадр (пустой/битый blob не кладём) */
 const MIN_BLOB_BYTES = 1024;
 
-const firstMs = () => (CONFIG.TV?.posterFirstSec ?? DEFAULT_FIRST_SEC) * 1000;
-const everyMs = () => (CONFIG.TV?.posterEverySec ?? DEFAULT_EVERY_SEC) * 1000;
-const quality = () => CONFIG.TV?.posterQuality ?? DEFAULT_QUALITY;
+const firstMs = () => CONFIG.TV.posterFirstSec * 1000;
+const everyMs = () => CONFIG.TV.posterEverySec * 1000;
+const quality = () => CONFIG.TV.posterQuality;
 
 /** Последний снятый кадр и признак «ещё не записан в хранилище» */
 let last: Blob | null = null;

@@ -101,7 +101,59 @@ const probe = `(async () => {
     fpsHud: document.getElementById('fps')?.textContent ?? null
   };
 })()`;
+/* --eval "<js>": выполнить в странице перед замером (например, задать
+   масштаб через window.__b5.dispatch) и подождать --settle с */
+if (args.eval) {
+  await evaluate(String(args.eval));
+  await sleep(+(args.settle || 4) * 1000);
+}
+
+/* Время главного потока (CDP Performance.getMetrics) за тот же отрезок: по
+   нему видно, кто держит кадр — JS/движок или GPU. */
+const call = (method, params = {}) => new Promise(res => {
+  const id = ++seq;
+  pending.set(id, res);
+  ws.send(JSON.stringify({ id, method, params }));
+});
+const metrics = async () => Object.fromEntries(((await call('Performance.getMetrics')).result?.metrics ?? [])
+  .map(m => [m.name, m.value]));
+await call('Performance.enable');
+const m0 = await metrics();
 const r = await evaluate(probe);
-console.log(JSON.stringify(r.result?.result?.value ?? r, null, 1));
+const m1 = await metrics();
+const out = r.result?.result?.value ?? r;
+const span = (m1.Timestamp - m0.Timestamp) || 1;
+const share = k => +(((m1[k] ?? 0) - (m0[k] ?? 0)) / span).toFixed(3);
+out.mainThread = {
+  /* доля времени потока: 1.0 = поток занят всё время */
+  task: share('TaskDuration'), script: share('ScriptDuration'),
+  layout: share('LayoutDuration'), recalcStyle: share('RecalcStyleDuration'),
+  heapMB: +((m1.JSHeapUsedSize ?? 0) / 1048576).toFixed(1)
+};
+console.log(JSON.stringify(out, null, 1));
+
+/* --profile N: выборочный профиль CPU на N секунд, верх по собственному
+   времени функций (файл:строка). Без него не понять, ЧТО держит кадр. */
+if (args.profile) {
+  await call('Profiler.enable');
+  await call('Profiler.setSamplingInterval', { interval: 500 });
+  await call('Profiler.start');
+  await sleep(+args.profile * 1000);
+  const prof = (await call('Profiler.stop')).result.profile;
+  const dt = new Map();
+  for (let i = 0; i < prof.samples.length; i++) {
+    dt.set(prof.samples[i], (dt.get(prof.samples[i]) ?? 0) + (prof.timeDeltas[i] ?? 0));
+  }
+  const total = [...dt.values()].reduce((a, b) => a + b, 0) || 1;
+  const self = new Map();
+  for (const n of prof.nodes) {
+    const f = n.callFrame;
+    const key = `${f.functionName || '(anon)'}  ${f.url.split('/').pop()}:${f.lineNumber + 1}`;
+    self.set(key, (self.get(key) ?? 0) + (dt.get(n.id) ?? 0));
+  }
+  const top = [...self.entries()].sort((a, b) => b[1] - a[1]).slice(0, +(args.top || 30));
+  console.log('\nсобственное время, % от отрезка:');
+  for (const [k, v] of top) console.log(`${(100 * v / total).toFixed(1).padStart(5)}%  ${k}`);
+}
 ws.close();
 adb('forward', '--remove', `tcp:${port}`);

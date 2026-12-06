@@ -10,6 +10,7 @@ import { clamp, D2R } from '../core/math/scalar.ts';
    ═══════════════════════════════════════════════════════════════════════════ */
 let collider = null;
 const _ray = new THREE.Raycaster();
+const _hits = [];
 const _colPrev = new THREE.Vector3(), _colDir = new THREE.Vector3();
 
 /** Объект, с которым камера сталкивается. Ожидается меш с построенным
@@ -153,7 +154,9 @@ export function updateControls(dt, camera) {
       _colDir.divideScalar(dist);
       _ray.set(_colPrev, _colDir);
       _ray.far = dist + CONFIG.COLLIDE.radius;
-      const hit = _ray.intersectObject(collider, false)[0];
+      /* массив попаданий переиспользуется: без него — новый на каждый кадр движения */
+      _hits.length = 0;
+      const hit = _ray.intersectObject(collider, false, _hits)[0];
       if (hit && hit.distance < dist + CONFIG.COLLIDE.radius) {
         /* останавливаемся, не доходя радиуса до преграды */
         camera.position.copy(_colPrev).addScaledVector(_colDir,

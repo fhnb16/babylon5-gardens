@@ -281,7 +281,7 @@ export function initSettings() {
        FSR 2) в WebGL недоступны: им нужны либо тензорные ядра, либо
        вычислительные шейдеры WebGPU. */
     setUpscaleFrom(v);
-    setSharpen(v < 0.999 ? CONFIG.POST.sharpen * (1 - v) / 0.65 : 0);
+    setSharpen(v < 0.999 ? CONFIG.POST.sharpen * (1 - v) / CONFIG.POST.sharpenFull : 0);
     showPt();
   };
   sPt.onchange = () => { prefs.set('ptScale', parseFloat(sPt.value)); applyPt(); };

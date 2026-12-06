@@ -163,7 +163,8 @@ function frame() {
   if (app.shotPending) { app.shotPending = false; grabShot(); }
 
   if (rawDt > 0) {
-    adaptFrame(rawDt);
+    /* время JS кадра: по его доле адаптация видит, упирается ли кадр в CPU */
+    adaptFrame(rawDt, (performance.now() - now) / 1000);
     benchFrame(rawDt);
   }
 }

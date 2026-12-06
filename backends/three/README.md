@@ -38,7 +38,8 @@
 | Файл | Что |
 |---|---|
 | `renderer.ts` | `createRenderer({ mode })` → `{ renderer, info: { kind, sharedDevice, fallback, adapter, … }, device }`; всегда `await` (`renderer.init()`); WebGPU-устройство — `createDevice({ forThree: true })`, при отказе three берёт своё; без WebGPU — откат WebGL2 (`info.kind` говорит, что реально работает) |
-| `adapt/sceneGraph.ts` | `createThreeWorld(scene, renderer, { materials: 'legacy' \| 'node', output, … })` — порядок объектов, LOD, динамика, палитра; по умолчанию `node` для `WebGPURenderer` |
+| `adapt/sceneGraph.ts` | `createThreeWorld(scene, renderer, { materials: 'legacy' \| 'node', output, render, nodeMaterials, … })` — порядок объектов, LOD, динамика, палитра; по умолчанию `node` для `WebGPURenderer`. Узловые материалы передаются модулем (`materials/load.ts`, ленивый `import()`), классика их не грузит. Материал, нужный и `InstancedMesh`, и обычному `Mesh`, получает двойника на каждый вид (`matFor`): иначе three пересобирает программу на каждом вызове |
+| `adapt/render-options.ts` | `WorldRenderOptions` — опции рисования профиля ТВ: `lights` (сколько осевых источников оставить, яркость остальных складывается в них), `ripple`, `mirror`, `spars`, `crownsOpaque`, `grassNear`, `singlePass` (`forceSinglePass` прозрачных `DoubleSide`), `mergeSectors` (слить секторные чанки в один вызов). Нет опций — рисуется в точности как раньше; данные мира и золотые снимки от них не зависят |
 | `adapt/palette.ts` | `applyLighting(state)`: один код для обоих видов материалов (одинаковые свойства `color`/`opacity`/`emissiveIntensity`); биллборды — через `BillboardTarget` (`setSize`, `color`) |
 | `adapt/{geometry,instancing,lod,dynamics,lights,textures,billboards}.ts` | общие; `instancing`/`lod` вешают на объект `userData.b5Wind` (фаза, амплитуда ветра на экземпляр) |
 | `materials/legacy.ts` | классические материалы и GLSL-патчи (корпус, ветер, затухание в тумане, шероховатость в альфе) |
@@ -49,7 +50,7 @@
 | `tsl/fogfade.ts` | `opacityNode` ядра `fogFade` (свечение, труба) |
 | `tsl/billboards.ts` | Points → один инстансированный `Sprite` на набор |
 | `tsl/displayOutput.ts` | режим вывода `display` — семантика прямого рендера классики (см. ниже) |
-| `post/*` | цепочка кадра `RenderPipeline` (юнит R1b, свой README) |
+| `post/*` | цепочка кадра `RenderPipeline` (юнит R1b, свой README); приложение грузит её динамическим `import()` (`app/boot.ts`) только для не-классического рендерера |
 
 ## Отличия узлового пути от GLSL и почему
 

@@ -26,6 +26,29 @@ export function chunkBuckets(chunks: readonly InstanceChunk[]): number[] {
   return chunks.map((ch, i) => ch.bucket ?? i);
 }
 
+/**
+ * Render option mergeSectors: all sector chunks of one population as ONE
+ * chunk (one draw instead of `chunks` draws). Sectors split the station by
+ * angle only and span its full length, so from inside the cylinder nearly
+ * all of them are in the frustum anyway — on a TV box the per-draw CPU cost
+ * of WebGLRenderer outweighs what culling saves. Only contiguous chunk lists
+ * are merged (the instance arrays are then one range); otherwise unchanged.
+ */
+export function mergeChunks(chunks: readonly InstanceChunk[]): readonly InstanceChunk[] {
+  if (chunks.length < 2) return chunks;
+  const s = [...chunks].sort((a, b) => a.start - b.start);
+  for (let i = 1; i < s.length; i++) if (s[i].start !== s[i - 1].start + s[i - 1].count) return chunks;
+  const live = s.filter(c => c.count > 0);
+  const src = live.length ? live : s;
+  const cx = src.reduce((a, c) => a + c.sphere[0], 0) / src.length;
+  const cy = src.reduce((a, c) => a + c.sphere[1], 0) / src.length;
+  const cz = src.reduce((a, c) => a + c.sphere[2], 0) / src.length;
+  let r = 0;
+  for (const c of src) r = Math.max(r, Math.hypot(c.sphere[0] - cx, c.sphere[1] - cy, c.sphere[2] - cz) + c.sphere[3]);
+  const count = s.reduce((a, c) => a + c.count, 0);
+  return [{ ...s[0], start: s[0].start, count, sphere: [cx, cy, cz, r], bucket: 0 }];
+}
+
 export interface InstancedOptions {
   name: string;
   matrices: Float32Array;

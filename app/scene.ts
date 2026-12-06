@@ -18,6 +18,7 @@ import { createTexturePool, type CacheScope, type TexturePool } from './workers/
 import { createSceneBuilder, type SceneBuilder } from './workers/sceneBuilder.ts';
 import { CODE_ID, cacheEnabled } from './cache.ts';
 import { setCollider } from '../js/controls.js';
+import { postChainOn } from '../js/photo.js';
 
 /* ═══════════════════════════════════════════════════════════════════════════
    МИР: core buildScene(params) → backends/three createThreeWorld.
@@ -54,9 +55,9 @@ let generation = 0;
 
 /** Сколько мс подряд заливать текстуры в GPU при пересборке, пока прежний
     мир на экране; дальше уступаем кадр (при запуске — всё сразу) */
-const UPLOAD_SLICE_MS = 6;
+const UPLOAD_SLICE_MS: number = CONFIG.CACHE.uploadSliceMs;
 /** Кадр может и не прийти (вкладка скрыта) — не ждём его дольше, мс */
-const FRAME_WAIT_MS = 50;
+const FRAME_WAIT_MS: number = CONFIG.CACHE.frameWaitMs;
 
 /** Параметры мира из CONFIG, который правят настройки (и prefs при запуске) */
 export function worldParams(): WorldParams {
@@ -132,9 +133,10 @@ function configure(next: ThreeWorld): void {
 let warmTarget: THREE.WebGLRenderTarget | null = null;
 
 /** Кадр классического пути идёт через цепочку js/photo.js (рендер сцены в
-    буфер HalfFloat)? Повторяет условие setPost: режим сглаживания (его
-    подпись в app.aaLabel начинается с MSAA), свечение или лучи. */
-const classicViaPost = (): boolean => app.glowOn || app.raysOn || app.aaLabel.startsWith('MSAA');
+    буфер HalfFloat)? Спрашиваем саму цепочку: прогрев к этому моменту
+    всегда после initSettings (сборка мира асинхронна), а подпись
+    сглаживания в app.aaLabel — текст для человека, не состояние. */
+const classicViaPost = (): boolean => postChainOn();
 
 async function warmUp(next: ThreeWorld, staging: THREE.Scene, boot: boolean): Promise<void> {
   let t0 = performance.now();

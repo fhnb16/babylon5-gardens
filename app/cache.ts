@@ -1,4 +1,5 @@
 import { VERSION } from '../js/version.js';
+import { CONFIG } from '../js/config.js';
 
 /* ═══════════════════════════════════════════════════════════════════════════
    КЭШ МИРА В IndexedDB
@@ -27,12 +28,12 @@ import { VERSION } from '../js/version.js';
 
 declare const __B5_CORE_HASH__: string | undefined;
 
-/** Бюджет кэша, байт: два мира LOW (~12 МБ текстур + ~2 МБ описания) */
-export const CACHE_BUDGET = 32 * 1024 * 1024;
+/** Бюджет кэша, байт (CONFIG.CACHE.budgetMB): два мира LOW (~12 МБ текстур + ~2 МБ описания) */
+export const CACHE_BUDGET: number = CONFIG.CACHE.budgetMB * 1024 * 1024;
 /** Сколько миров держать: текущий и предыдущий (смена сезона туда-обратно) */
-export const CACHE_WORLDS = 2;
+export const CACHE_WORLDS: number = CONFIG.CACHE.worlds;
 /** Дольше этого IndexedDB не открывается — работаем без кэша, мс */
-const OPEN_TIMEOUT_MS = 1500;
+const OPEN_TIMEOUT_MS: number = CONFIG.CACHE.openTimeoutMs;
 
 const DB_NAME = 'b5-cache';
 const DB_VERSION = 1;

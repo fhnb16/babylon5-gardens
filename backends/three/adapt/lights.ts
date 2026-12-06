@@ -12,6 +12,10 @@ export interface ThreeLights {
   hemi: THREE.HemisphereLight;
   points: THREE.PointLight[];
   perLightScale: number;
+  /** how many full-row lights the kept ones stand for (= points.length when
+      nothing is dropped; total when `keep` folded the rest in; 0 with none) —
+      the light balance (ambient share) must not change with `keep` */
+  equivalent: number;
   objects: THREE.Object3D[];
 }
 
@@ -42,5 +46,5 @@ export function createLights(d: RasterLightDesc, keep?: number): ThreeLights {
     l.name = 'axisLight.' + i;
     return l;
   });
-  return { hemi, points, perLightScale: k, objects: [hemi, ...points] };
+  return { hemi, points, perLightScale: k, equivalent: n > 0 ? total : 0, objects: [hemi, ...points] };
 }

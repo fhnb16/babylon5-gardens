@@ -59,11 +59,14 @@ export function easu(src: TslNode, uvOut: TslNode): TslNode {
   }
   len = len.mul(0.25);
 
-  /* along the edge neighbours are taken readily, across it hardly at all */
+  /* Along the edge neighbours are taken readily, across it hardly at all.
+     `dir` is the luma gradient, i.e. it points ACROSS the edge; the along-edge
+     axis is its swizzle. The weights are squeezed by abs(d.yx), as in the
+     classic shader after its fix — squeezing by abs(d) blurred edges across. */
   const dl = length(dir).add(EASU.eps);
   const d = dir.div(dl);
   const stretch = mix(float(1.0), float(EASU.squeeze), clamp(dl.mul(EASU.dirGain), 0.0, 1.0));
-  const w = mix(vec2(1.0), vec2(stretch), abs(d));
+  const w = mix(vec2(1.0), vec2(stretch), abs(d.yx));
 
   const t0 = f.mul(f).mul(vec2(3.0).sub(f.mul(2.0)));
   const t = mix(vec2(0.5), t0, mix(vec2(1.0), w, float(1.0).sub(len)));

@@ -38,7 +38,7 @@
 import * as THREE from 'three';
 import { CORE_CONFIG } from '../../../core/config/index.ts';
 import type {
-  BillboardSetDesc, LightingState, LodSetDesc, MaterialDesc, MeshDesc, SceneDesc
+  BillboardSetDesc, InstanceChunk, LightingState, LodSetDesc, MaterialDesc, MeshDesc, SceneDesc
 } from '../../../core/scene/types.ts';
 import { liftRadius } from '../../../core/scene/structuresDynamics.ts';
 import type { TexturePool } from '../../../app/workers/texturePool.ts';
@@ -55,7 +55,7 @@ import { dayState, numOrRef } from '../materials/legacy.ts';
 import type { MeshStandardNodeMaterial, SpriteNodeMaterial } from 'three/webgpu';
 import type { WorldRenderOptions } from './render-options.ts';
 import { toBufferGeometry } from './geometry.ts';
-import { chunkBuckets, makeInstanced } from './instancing.ts';
+import { chunkBuckets, makeInstanced, mergeChunks } from './instancing.ts';
 import { createLod, type ThreeLod } from './lod.ts';
 import { createDynamics, type ThreeDynamics } from './dynamics.ts';
 import { createBillboard, faceGlow } from './billboards.ts';
@@ -289,6 +289,11 @@ export function createThreeWorld(scene: SceneDesc,
   } : null;
   const hullNodeMats: { mat: MeshStandardNodeMaterial; desc: MaterialDesc }[] = [];
 
+  /* render option singlePass (render-options.ts): transparent double-sided in one pass */
+  const singlePass = (m: THREE.Material): THREE.Material => {
+    if (R.singlePass && m.transparent && m.side === THREE.DoubleSide) m.forceSinglePass = true;
+    return m;
+  };
   const matOf = (id: string): THREE.Material => {
     let m = materials.get(id);
     if (m) return m;
@@ -299,11 +304,34 @@ export function createThreeWorld(scene: SceneDesc,
       if (nm.isHullDesc(d)) hullNodeMats.push({ mat: m as MeshStandardNodeMaterial, desc: d });
 
     } else {
-      m = createLegacyMaterial(d, matCtx);
+      m = singlePass(createLegacyMaterial(d, matCtx));
     }
     materials.set(id, m);
     driven.push({ desc: d, mat: m });
     return m;
+  };
+  /*
+   * One legacy material drawn by both an InstancedMesh and a plain Mesh
+   * (s.metal: axis spine/collars + instanced truss) makes WebGLRenderer flip
+   * its program variant (instancing on/off) on every such draw: getProgram →
+   * getParameters → cache key, twice a frame per material. Cheap on a desktop,
+   * ~5% of a frame on a Cortex-A35 TV box. The instanced users get a twin built
+   * from the same descriptor (same look, palette-driven like the original);
+   * `materials` keeps the original under the MatId.
+   */
+  const usedInstanced = new Map<string, boolean>();
+  const twins = new Map<string, THREE.Material>();
+  const matFor = (id: string, instanced: boolean): THREE.Material => {
+    const first = usedInstanced.get(id);
+    if (first === undefined) usedInstanced.set(id, instanced);
+    if (nm || first === undefined || first === instanced) return matOf(id);
+    let t = twins.get(id);
+    if (!t) {
+      t = singlePass(createLegacyMaterial(scene.materials[id], matCtx));
+      twins.set(id, t);
+      driven.push({ desc: scene.materials[id], mat: t });
+    }
+    return t;
   };
   const geos = new Map<string, THREE.BufferGeometry>();
   const geoOf = (id: string, copyIndex = false): THREE.BufferGeometry => {
@@ -334,7 +362,8 @@ export function createThreeWorld(scene: SceneDesc,
 
   for (const it of buildOrder(scene)) {
     if (it.kind === 'lod') {
-      const d = it.desc;
+      /* render option mergeSectors: one mesh per level instead of one per sector */
+      const d = R.mergeSectors ? { ...it.desc, chunks: mergeChunks(it.desc.chunks) as InstanceChunk[] } : it.desc;
       const lv = R.crownsOpaque ? opaqueLevels(scene, d) : d.levels;
       const lod = createLod(d, lv.map(l => geoOf(l.geometry)), lv.map(l => matOf(l.material)));
       lods.push(lod);
@@ -358,7 +387,7 @@ export function createThreeWorld(scene: SceneDesc,
     }
     const m = it.desc;
     if (m.only === 'trace') continue;
-    const mats = m.materials.map(matOf);
+    const mats = m.materials.map(id => matFor(id, !!m.instances));
     const mat = mats.length > 1 ? mats : mats[0];
     const renderOrder = Math.max(0, ...m.materials.map(id => scene.materials[id].renderOrder || 0));
     const wantBvh = !!m.collider && useCollider && !m.instances;
@@ -374,8 +403,9 @@ export function createThreeWorld(scene: SceneDesc,
         dynamics.meshes[m.dynamic].push(im);
         put(m.role, im, m.parent);
       } else if (isSectored(m)) {
-        const buckets = chunkBuckets(I.chunks);
-        I.chunks.forEach((ch, c) => {
+        const chunks = R.mergeSectors ? mergeChunks(I.chunks) : I.chunks;
+        const buckets = chunkBuckets(chunks);
+        chunks.forEach((ch, c) => {
           put(m.role, makeInstanced(geo, mat, {
             name: m.role + '.s' + buckets[c],
             matrices: I.matrices.subarray(ch.start * 16, (ch.start + ch.count) * 16),
@@ -537,6 +567,7 @@ export function createThreeWorld(scene: SceneDesc,
       collision?.dispose();
       for (const g of geos.values()) g.dispose();
       for (const m of materials.values()) m.dispose();
+      for (const m of twins.values()) m.dispose();
       for (const f of disposables) f();
       for (const list of objects.values()) {
         for (const o of list) {
