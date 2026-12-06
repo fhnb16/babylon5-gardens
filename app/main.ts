@@ -24,6 +24,7 @@ import { initKeyboard } from './input/keyboard.ts';
 import { initPointer } from './input/pointer.ts';
 import { initTouch } from './input/touch.ts';
 import { suspendAudio } from '../js/audio.js';
+import { VERSION } from '../js/version.js';
 import { trace } from '../js/photo.js';
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -113,9 +114,11 @@ async function start() {
   initSettings();
   initHelp();
   if (window.GardensAndroid && !app.tv) {
-    const update = $('androidUpdate');
-    update.hidden = false;
-    update.addEventListener('click', () => dispatch('checkUpdates'));
+    /* строка «Обновления» во вкладке «Прочее»: рядом установленная версия,
+       чтобы было с чем сверять ответ проверки */
+    $('androidUpdateRow').hidden = false;
+    $('androidUpdateV').textContent = `установлена ${VERSION} · GitHub Releases`;
+    $('androidUpdate').addEventListener('click', () => dispatch('checkUpdates'));
   }
   initTvOverlay();
 
